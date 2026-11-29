@@ -3,7 +3,6 @@
 #include "backend/engine/core/trajectory_db.hpp"
 
 #include <cstddef>
-#include <span>
 #include <vector>
 
 namespace student {
@@ -22,12 +21,5 @@ std::vector<double> compute_arc_length(const core::TrajectoryView &traj);
 // points in one cell_m grid cell. Sorted, endpoints included.
 std::vector<std::size_t> build_candidate_pool(const core::TrajectoryView &traj,
                                               const CandidatePoolConfig &cfg = {});
-
-// kept moved onto the pool at the same size: each interior point goes to the spatially nearest
-// unused pool point on either side of it. Measures what restricting to the pool costs. When kept
-// is at least as large as the pool, the whole pool plus kept's first other points
-std::vector<std::size_t> snap_to_pool(const core::TrajectoryView &traj,
-                                      std::span<const std::size_t> pool,
-                                      std::span<const std::size_t> kept);
 
 } // namespace student

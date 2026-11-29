@@ -19,9 +19,8 @@
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/sed.hpp"
 #include "backend/engine/split/split.hpp"
-#include "backend/engine/student/candidate_pool.hpp"
+#include "backend/engine/student/pool_selector.hpp"
 #include "backend/engine/student/student.hpp"
-#include "backend/engine/student/submodular_solver.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
@@ -325,9 +324,9 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
 }
 
 // Stage 2 labels. At each trajectory's teacher budget, every preset's selector output is scored
-// by the teacher's per-trajectory value: Objective::independent_value against RDP partners at
-// equal budgets, the score its value curves pick recipes by. Also scored: endpoints only and the
-// teacher's own kept set. Written as doubles, [N x presets] and [N x 2]
+// by the teacher's per-trajectory value: Objective::independent_value against the teacher's kept
+// sets as partners, so range and join are priced where the student operates. Also scored:
+// endpoints only and the teacher's own kept set. Written as doubles, [N x presets] and [N x 2]
 void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &config,
                      const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     const auto presets = preset_grid();
@@ -347,10 +346,7 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
         const auto teacher_kept = load_kept_binary(kept_path);
         auto t_start = std::chrono::steady_clock::now();
 
-        const auto equal =
-            allocation::create_trajectory_budgets(db, allocation::AllocatorType::SizeProportional,
-                                                  allocation::total_budget(db, share), 0.0);
-        const teacher::PreparedTrajectories partners(db, rdp_at(db, equal));
+        const teacher::PreparedTrajectories partners(db, teacher_kept);
         const auto partner_views = partners.views();
         const teacher::RangeState range(objective, partner_views);
         const teacher::JoinState join(objective, partner_views);
@@ -372,9 +368,6 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
             base[i * 2 + 1] = score(teacher_kept[i]);
 
             const std::size_t budget = teacher_kept[i].size();
-            const double total_weight = ctx.range.uncov_weight[i] + ctx.range.ep_weight[i];
-            const double uncovered_frac =
-                total_weight > 1e-12 ? ctx.range.uncov_weight[i] / total_weight : 0.0;
             std::vector<std::vector<std::size_t>> seen;
             std::vector<double> seen_score;
             for (std::size_t p = 0; p < num_presets; ++p) {
@@ -382,11 +375,10 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
                     scores[i * num_presets + p] = base[i * 2];
                     continue;
                 }
-                const student::SubmodularWeights weights{presets[p][0], presets[p][1],
-                                                         presets[p][2], config.student.rb_passes};
-                auto kept = student::submodular_simplify_on_pool(
-                    traj, ctx.pools[i], budget, weights, ctx.shape, ctx.range.uncov_boxes[i],
-                    uncovered_frac);
+                const student::SelectorWeights weights{presets[p][0], presets[p][1], presets[p][2]};
+                auto kept =
+                    student::select_on_pool(traj, ctx.pools[i], budget, weights, ctx.shape,
+                                            ctx.range.uncov_boxes[i], ctx.range.uncov_frac[i]);
                 // Presets often agree; score each distinct kept set once
                 const auto same = std::ranges::find(seen, kept);
                 if (same != seen.end()) {
@@ -407,8 +399,8 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
 }
 
 // Held-out J4 on this database. Budgets {equal, Stage 1, teacher} x points {RDP, selector with the
-// fixed preset, selector with Stage 2 weights}, the classic baselines, and the teacher itself,
-// also snapped onto the candidate pool (what restricting to the pool costs)
+// fixed preset, selector with Stage 2 weights}, the classic baselines, and the teacher itself, with
+// the share of its interior points inside the candidate pool
 void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
               const pipeline::Config &config, const SplitData &split_data, const CliArgs &args,
               std::uint64_t seed) {
@@ -558,9 +550,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             }
             if (!model)
                 continue;
-            const student::SubmodularWeights fixed{model->fixed_weights[0], model->fixed_weights[1],
-                                                   model->fixed_weights[2],
-                                                   config.student.rb_passes};
+            const student::SelectorWeights fixed{model->fixed_weights[0], model->fixed_weights[1],
+                                                 model->fixed_weights[2]};
             {
                 auto [kept, ms] =
                     timed([&] { return student::select_points(db, ctx, budgets, fixed); });
@@ -568,8 +559,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             }
             {
                 auto [kept, ms] = timed([&] {
-                    const auto weights =
-                        student::predict_weights(ctx, *model, budgets, config.student.rb_passes);
+                    const auto weights = student::predict_weights(ctx, *model, budgets);
                     return student::select_points(db, ctx, budgets, weights);
                 });
                 // S1 budgets with Stage 2 weights is the student; its time is all of inference
@@ -585,17 +575,14 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                    0.0);
         if (teacher_kept) {
             report("TEACHER_REFINE", share, total_budget, *teacher_kept, 0.0);
-            core::KeptSets snapped(db.size());
             std::size_t interior = 0, interior_in_pool = 0;
             for (std::size_t i = 0; i < db.size(); ++i) {
                 const auto &kept = (*teacher_kept)[i];
-                snapped[i] = student::snap_to_pool(db.trajectory(i), ctx.pools[i], kept);
                 for (std::size_t k = 1; k + 1 < kept.size(); ++k) {
                     ++interior;
                     interior_in_pool += std::ranges::binary_search(ctx.pools[i], kept[k]);
                 }
             }
-            report("TEACHER_ON_POOL", share, total_budget, snapped, 0.0);
             const double in_pool =
                 interior ? static_cast<double>(interior_in_pool) / static_cast<double>(interior)
                          : 1.0;

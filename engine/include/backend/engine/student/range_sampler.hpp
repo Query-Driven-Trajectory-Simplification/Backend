@@ -20,6 +20,7 @@ struct SampledRangeIndex {
     std::vector<std::vector<SampledRangeBox>> uncov_boxes;
     std::vector<double> uncov_weight;     // sum of weights * N / valid_boxes
     std::vector<double> ep_weight;        // same, for boxes an endpoint covers
+    std::vector<double> uncov_frac;       // uncov_weight / (uncov_weight + ep_weight), 0 if none
     std::vector<double> uncov_count_norm; // uncovered box count * N / valid_boxes
     std::size_t valid_boxes = 0;
 };

@@ -28,6 +28,9 @@ ANCHORS = np.array([2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 51
 LOG_ANCHORS = np.log(ANCHORS)
 MODEL_MAGIC = 0x53544431  # "STD1"
 MODEL_VERSION = 2  # 2: fixed preset weights at the end
+# Stage 2 target temperature, chosen on pseudo split 1001 from {0.001, 0.003, 0.01, 0.03}; J4 was
+# flat across them
+TAU = 0.003
 
 
 def load_export(export_dir: Path):
@@ -290,7 +293,7 @@ def save_model(
 def train_and_export(
     train_dir: Path,
     out_model: Path,
-    tau: float,
+    tau: float = TAU,
     epochs_s1: int = 350,
     epochs_s2: int = 60,
     seed: int = 42,
@@ -323,7 +326,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train-dir", type=Path, required=True)
     parser.add_argument("--out-model", type=Path, required=True)
-    parser.add_argument("--tau", type=float, required=True)
+    parser.add_argument("--tau", type=float, default=TAU)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     train_and_export(args.train_dir, args.out_model, args.tau, seed=args.seed)

@@ -9,15 +9,6 @@
 
 namespace student {
 
-namespace {
-
-double uncovered_fraction(const SampledRangeIndex &range, std::size_t i) {
-    const double total = range.uncov_weight[i] + range.ep_weight[i];
-    return total > 1e-12 ? range.uncov_weight[i] / total : 0.0;
-}
-
-} // namespace
-
 Context build_context(const core::TrajectoryDb &db, const query::RangeConfig &range_shape,
                       const SelectorShape &selector_shape) {
     Context ctx;
@@ -48,40 +39,36 @@ std::vector<std::size_t> predict_budgets(const Context &ctx, const StudentModel 
     return discrete_water_filling(curves, ctx.lengths, total_budget, model.log_anchors);
 }
 
-std::vector<SubmodularWeights> predict_weights(const Context &ctx, const StudentModel &model,
-                                               std::span<const std::size_t> budgets,
-                                               int rb_passes) {
-    return predict_submodular_weights(model, ctx.features, ctx.lengths, budgets, rb_passes);
+std::vector<SelectorWeights> predict_weights(const Context &ctx, const StudentModel &model,
+                                             std::span<const std::size_t> budgets) {
+    return predict_selector_weights(model, ctx.features, ctx.lengths, budgets);
 }
 
 core::KeptSets select_points(const core::TrajectoryDb &db, const Context &ctx,
                              std::span<const std::size_t> budgets,
-                             std::span<const SubmodularWeights> weights) {
+                             std::span<const SelectorWeights> weights) {
     if (budgets.size() != db.size() || weights.size() != db.size())
         throw std::invalid_argument("select_points: one budget and weight set per trajectory");
     core::KeptSets kept(db.size());
     core::parallel_for(db.size(), [&](std::size_t i) {
-        kept[i] = submodular_simplify_on_pool(db.trajectory(i), ctx.pools[i], budgets[i],
-                                              weights[i], ctx.shape, ctx.range.uncov_boxes[i],
-                                              uncovered_fraction(ctx.range, i));
+        kept[i] = select_on_pool(db.trajectory(i), ctx.pools[i], budgets[i], weights[i], ctx.shape,
+                                 ctx.range.uncov_boxes[i], ctx.range.uncov_frac[i]);
     });
     return kept;
 }
 
 core::KeptSets select_points(const core::TrajectoryDb &db, const Context &ctx,
-                             std::span<const std::size_t> budgets,
-                             const SubmodularWeights &weights) {
-    const std::vector<SubmodularWeights> all(db.size(), weights);
+                             std::span<const std::size_t> budgets, const SelectorWeights &weights) {
+    const std::vector<SelectorWeights> all(db.size(), weights);
     return select_points(db, ctx, budgets, all);
 }
 
 SimplifyResult simplify_database(const core::TrajectoryDb &db, const Context &ctx,
-                                 std::size_t total_budget, const StudentModel &model,
-                                 int rb_passes) {
+                                 std::size_t total_budget, const StudentModel &model) {
     SimplifyResult result;
     auto start = std::chrono::steady_clock::now();
     const auto budgets = predict_budgets(ctx, model, total_budget);
-    const auto weights = predict_weights(ctx, model, budgets, rb_passes);
+    const auto weights = predict_weights(ctx, model, budgets);
     result.ml_ms = core::seconds_since(start) * 1000.0;
 
     start = std::chrono::steady_clock::now();

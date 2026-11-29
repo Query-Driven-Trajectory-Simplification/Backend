@@ -285,18 +285,17 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
     return budgets;
 }
 
-std::vector<SubmodularWeights> predict_submodular_weights(const StudentModel &model,
-                                                          const TrajectoryFeatureTable &feats,
-                                                          std::span<const std::size_t> lengths,
-                                                          std::span<const std::size_t> budgets,
-                                                          int rb_passes) {
+std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
+                                                      const TrajectoryFeatureTable &feats,
+                                                      std::span<const std::size_t> lengths,
+                                                      std::span<const std::size_t> budgets) {
     const std::size_t num_trajs = feats.num_trajs;
     const std::size_t num_features = model.s1_in_dim;
     const std::size_t num_presets = model.num_presets;
     if (feats.feature_names.size() + 3 != model.s2_in_dim)
         throw std::invalid_argument("student model expects a different feature count");
 
-    std::vector<SubmodularWeights> weights_out(num_trajs);
+    std::vector<SelectorWeights> weights_out(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
         std::vector<float> input(num_features + 3), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
@@ -326,7 +325,7 @@ std::vector<SubmodularWeights> predict_submodular_weights(const StudentModel &mo
         }
         weights_out[traj_idx] = {std::exp(log_weights[0] / exp_sum),
                                  std::exp(log_weights[1] / exp_sum),
-                                 std::exp(log_weights[2] / exp_sum), rb_passes};
+                                 std::exp(log_weights[2] / exp_sum)};
     });
     return weights_out;
 }

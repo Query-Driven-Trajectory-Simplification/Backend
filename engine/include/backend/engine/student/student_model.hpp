@@ -1,7 +1,7 @@
 #pragma once
 
 #include "backend/engine/student/features.hpp"
-#include "backend/engine/student/submodular_solver.hpp"
+#include "backend/engine/student/pool_selector.hpp"
 
 #include <array>
 #include <cstddef>
@@ -34,7 +34,7 @@ struct StudentModel {
     std::vector<MlpLayer> s2_layers;
 
     // The preset with the best total label score: the fixed-weight selector baseline
-    std::array<float, 3> fixed_weights{0.4f, 1.3f, 2.2f};
+    std::array<float, 3> fixed_weights{1.0f, 1.0f, 1.0f};
 };
 
 // Load a single-file binary Student model exported by student/train_student.py.
@@ -52,10 +52,9 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
                                                 std::span<const float> log_anchors);
 
 // Stage 2 MLP: per-trajectory (w_geo, w_wa, w_rng), a log-space mixture of the presets
-std::vector<SubmodularWeights> predict_submodular_weights(const StudentModel &model,
-                                                          const TrajectoryFeatureTable &feats,
-                                                          std::span<const std::size_t> lengths,
-                                                          std::span<const std::size_t> budgets,
-                                                          int rb_passes = 2);
+std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
+                                                      const TrajectoryFeatureTable &feats,
+                                                      std::span<const std::size_t> lengths,
+                                                      std::span<const std::size_t> budgets);
 
 } // namespace student

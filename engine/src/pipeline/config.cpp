@@ -258,7 +258,8 @@ student::SelectorShape student_selector_shape(const Config &config) {
     return {.min_tolerance_m = config.where_at_scoring.min_tolerance_m,
             .max_tolerance_m = config.where_at_scoring.max_tolerance_m,
             .max_gap_seconds = config.where_at.max_gap_seconds,
-            .probes = config.where_at.probes_per_trajectory};
+            .probes = config.where_at.probes_per_trajectory,
+            .rb_passes = config.student.rb_passes};
 }
 
 } // namespace pipeline

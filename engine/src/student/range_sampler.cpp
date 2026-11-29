@@ -36,6 +36,7 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db,
     index.uncov_boxes.resize(num_trajs);
     index.uncov_weight.assign(num_trajs, 0.0);
     index.ep_weight.assign(num_trajs, 0.0);
+    index.uncov_frac.assign(num_trajs, 0.0);
     index.uncov_count_norm.assign(num_trajs, 0.0);
     if (num_trajs < shape.min_results || target_boxes == 0)
         return index;
@@ -194,6 +195,10 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db,
             index.uncov_count_norm[traj_idx] =
                 static_cast<double>(index.uncov_boxes[traj_idx].size()) * norm_scale;
         }
+    }
+    for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx) {
+        const double total = index.uncov_weight[traj_idx] + index.ep_weight[traj_idx];
+        index.uncov_frac[traj_idx] = total > 1e-12 ? index.uncov_weight[traj_idx] / total : 0.0;
     }
     return index;
 }

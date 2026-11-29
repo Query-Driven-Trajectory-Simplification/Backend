@@ -187,8 +187,7 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         }
 
         const auto [rdp_err_2, rdp_err_8] = probe_error_at_2_and_8(traj, false);
-        const auto [sed_err_2, sed_err_8] = probe_error_at_2_and_8(traj, true);
-        (void)sed_err_2;
+        const double sed_err_8 = probe_error_at_2_and_8(traj, true).second;
 
         push_feature(std::log(static_cast<double>(std::max<std::size_t>(1, num_pts))));
         push_feature(std::log1p(total_arcs[traj_idx]));

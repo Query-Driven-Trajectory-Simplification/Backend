@@ -1,4 +1,4 @@
-#include "backend/engine/student/submodular_solver.hpp"
+#include "backend/engine/student/pool_selector.hpp"
 
 #include "backend/engine/selection/distance_functions.hpp"
 #include "backend/engine/student/candidate_pool.hpp"
@@ -11,6 +11,15 @@
 namespace student {
 
 namespace {
+
+// The shape term's scales and mixes, set during development on pseudo split 1001. Insertion
+// scores the gain of one new point, the polish the state of the two segments a knot bounds
+constexpr double kDeviationScaleM = 150.0;
+constexpr double kAreaScaleM = 35.0;
+constexpr double kInsertDeviation = 0.50, kInsertArea = 0.30, kInsertMaxDrop = 0.20,
+                 kInsertArc = 0.40;
+constexpr double kPolishArc = 0.40, kPolishArea = 0.35, kPolishSegmentMax = 0.35,
+                 kPolishGlobalMax = 0.25;
 
 // The where-at tolerance ramp, used for both the where-at and the arc shape term
 inline double ramp_unit(double dist_m, const SelectorShape &shape) {
@@ -213,11 +222,11 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
 
 } // namespace
 
-std::vector<std::size_t>
-submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                            std::size_t budget, const SubmodularWeights &weights,
-                            const SelectorShape &shape,
-                            std::span<const SampledRangeBox> uncov_boxes, double uncov_frac) {
+std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
+                                        std::span<const std::size_t> pool, std::size_t budget,
+                                        const SelectorWeights &weights, const SelectorShape &shape,
+                                        std::span<const SampledRangeBox> uncov_boxes,
+                                        double uncov_frac) {
     const std::size_t traj_len = traj.size();
     const std::size_t pool_size = pool.size();
     if (budget >= traj_len) {
@@ -405,10 +414,12 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                 double global_max_drop = 0.0;
                 if (is_worst_seg) {
                     const double new_global_max = std::max(second_max_dev, new_seg_max);
-                    global_max_drop = std::max(0.0, global_max_dev - new_global_max) / 150.0;
+                    global_max_drop =
+                        std::max(0.0, global_max_dev - new_global_max) / kDeviationScaleM;
                 }
-                const double geo_gain = 0.50 * (perp_dist / 150.0) + 0.30 * (l1_drop / 35.0) +
-                                        0.20 * global_max_drop + 0.40 * arc_gain;
+                const double geo_gain = kInsertDeviation * (perp_dist / kDeviationScaleM) +
+                                        kInsertArea * (l1_drop / kAreaScaleM) +
+                                        kInsertMaxDrop * global_max_drop + kInsertArc * arc_gain;
 
                 const double where_at_gain =
                     (left_scores.wa_sum + right_scores.wa_sum - base_scores.wa_sum) * inv_probes;
@@ -441,7 +452,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
 
     // Knot polishing, odd knots then even knots. Its shape score differs from the greedy gain
     // above: it scores the two segments' state, not the inserted point's deviation
-    for (int pass = 0; pass < weights.rb_passes; ++pass) {
+    for (int pass = 0; pass < shape.rb_passes; ++pass) {
         bool changed = false;
         for (int parity = 1; parity <= 2; ++parity) {
             for (std::size_t knot_idx = static_cast<std::size_t>(parity);
@@ -472,9 +483,10 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                         (left_scores.ped_l1_sum + right_scores.ped_l1_sum) * inv_total_arc;
                     const double new_seg_max = std::max(left_scores.max_dev, right_scores.max_dev);
                     const double new_global_max = std::max(other_max_dev, new_seg_max);
-                    const double geo_score = 0.40 * geo_arc - 0.35 * (geo_l1 / 35.0) -
-                                             0.35 * (new_seg_max / 150.0) -
-                                             0.25 * (new_global_max / 150.0);
+                    const double geo_score = kPolishArc * geo_arc -
+                                             kPolishArea * (geo_l1 / kAreaScaleM) -
+                                             kPolishSegmentMax * (new_seg_max / kDeviationScaleM) -
+                                             kPolishGlobalMax * (new_global_max / kDeviationScaleM);
                     const double where_at_score =
                         (left_scores.wa_sum + right_scores.wa_sum) * inv_probes;
                     const double range_score = range_gain_if_added(cand_pos);
