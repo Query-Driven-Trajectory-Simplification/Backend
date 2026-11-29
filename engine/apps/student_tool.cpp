@@ -415,8 +415,6 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     std::optional<student::StudentModel> model;
     if (args.model_path)
         model = student::load_model(*args.model_path);
-    else if (!config.student.model_path.empty())
-        model = student::load_model(config.student.model_path);
     if (!model && !args.teacher_dir)
         throw std::invalid_argument("eval requires --model or --teacher-dir");
 

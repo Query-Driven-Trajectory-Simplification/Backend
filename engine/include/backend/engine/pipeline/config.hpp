@@ -40,8 +40,6 @@ struct Config {
     query::RouteClusteringConfig clustering;
     teacher::TeacherConfig teacher;
     struct StudentConfig {
-        bool enabled = false;
-        std::filesystem::path model_path;
         int rb_passes = 2;
         std::vector<double> train_shares{0.0025, 0.01, 0.02};
     } student;
