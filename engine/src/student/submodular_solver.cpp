@@ -98,7 +98,6 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
 
 struct RangeCoverageModel {
     std::vector<double> unit_weights; // per uncovered box some pool point can cover
-    double total_weight = 1.0;
     // Per pool position, the boxes a knot there covers
     std::vector<std::vector<std::uint16_t>> candidate_covers;
 };
@@ -143,7 +142,6 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
         for (double &weight : model.unit_weights)
             weight *= box_scale;
     }
-    model.total_weight = 1.0;
     return model;
 }
 
@@ -285,7 +283,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
         for (std::uint16_t unit_id : range_model.candidate_covers[pool_pos])
             if (cover_counts[unit_id] == 0)
                 gain += range_model.unit_weights[unit_id];
-        return gain / range_model.total_weight;
+        return gain;
     };
 
     // Kept pool positions, sorted
