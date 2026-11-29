@@ -7,11 +7,17 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 
 namespace {
+
+query::RangeConfig range_shape() {
+    return {.box_size_m = 1000.0, .window_seconds = 604800, .min_results = 5,
+            .full_accept_at = 20};
+}
 
 core::TrajectoryDb make_synthetic_db() {
     std::vector<std::uint64_t> offsets{0};
@@ -63,7 +69,7 @@ TEST(StudentTest, CandidatePoolPreservesEndpointsAndOrder) {
 
 TEST(StudentTest, FeaturesAreExactAndFinite) {
     const auto db = make_synthetic_db();
-    const auto range_idx = student::build_sampled_range_index(db, 200);
+    const auto range_idx = student::build_sampled_range_index(db, range_shape(), 200);
     const auto features = student::extract_trajectory_features(db, &range_idx);
 
     EXPECT_EQ(features.num_trajs, db.size());
@@ -75,7 +81,7 @@ TEST(StudentTest, FeaturesAreExactAndFinite) {
 
 TEST(StudentTest, SubmodularSolverPreservesExactBudget) {
     const auto db = make_synthetic_db();
-    const auto range_idx = student::build_sampled_range_index(db, 200);
+    const auto range_idx = student::build_sampled_range_index(db, range_shape(), 200);
     const student::CandidatePoolConfig pool_cfg{};
 
     for (std::size_t i = 0; i < db.size(); ++i) {
@@ -84,7 +90,8 @@ TEST(StudentTest, SubmodularSolverPreservesExactBudget) {
         for (std::size_t budget : {std::size_t{2}, std::size_t{3}, std::size_t{8}, traj.size() / 2,
                                    traj.size()}) {
             const auto kept = student::submodular_simplify_on_pool(
-                traj, pool, budget, {0.4, 1.3, 2.2, 2}, range_idx.uncov_boxes[i]);
+                traj, pool, budget, {0.4, 1.3, 2.2, 2}, student::SelectorShape{},
+                range_idx.uncov_boxes[i]);
             check_valid_kept(traj, kept, budget);
         }
     }
@@ -110,7 +117,8 @@ TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
     model.s2_layers.push_back({14, 2, false, std::vector<float>(28, 0.01f), {0.0f, 0.0f}, {}, {}});
 
     const std::size_t total_budget = db.size() * 2 + 60;
-    const auto result = student::simplify_database(db, total_budget, model, 2);
+    const auto ctx = student::build_context(db, range_shape(), student::SelectorShape{});
+    const auto result = student::simplify_database(db, ctx, total_budget, model, 2);
     ASSERT_EQ(result.kept.size(), db.size());
     std::size_t total_kept = 0;
     for (std::size_t i = 0; i < db.size(); ++i) {
@@ -118,4 +126,30 @@ TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
         total_kept += result.kept[i].size();
     }
     EXPECT_EQ(total_kept, total_budget);
+}
+
+TEST(StudentTest, SnapToPoolKeepsSizeAndStaysInPool) {
+    const auto db = make_synthetic_db();
+    for (std::size_t i = 0; i < db.size(); ++i) {
+        const auto traj = db.trajectory(i);
+        const auto pool = student::build_candidate_pool(traj);
+        // A pool subset maps to itself
+        const std::vector<std::size_t> in_pool{pool.front(), pool[pool.size() / 2], pool.back()};
+        EXPECT_EQ(student::snap_to_pool(traj, pool, in_pool), in_pool);
+
+        std::vector<std::size_t> kept;
+        for (std::size_t k = 0; k < traj.size(); k += 3)
+            kept.push_back(k);
+        if (kept.back() != traj.size() - 1)
+            kept.push_back(traj.size() - 1);
+        const auto snapped = student::snap_to_pool(traj, pool, kept);
+        ASSERT_EQ(snapped.size(), kept.size());
+        EXPECT_EQ(snapped.front(), 0U);
+        EXPECT_EQ(snapped.back(), traj.size() - 1);
+        for (std::size_t j = 1; j < snapped.size(); ++j)
+            EXPECT_GT(snapped[j], snapped[j - 1]);
+        if (kept.size() < pool.size())
+            for (std::size_t idx : snapped)
+                EXPECT_TRUE(std::ranges::binary_search(pool, idx));
+    }
 }

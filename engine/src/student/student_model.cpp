@@ -15,7 +15,7 @@ namespace student {
 namespace {
 
 constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
-constexpr std::uint32_t kModelVersion = 1U;
+constexpr std::uint32_t kModelVersion = 2U; // 2: fixed_weights
 
 template <typename T> T read_pod(std::istream &in) {
     T value{};
@@ -172,29 +172,28 @@ StudentModel load_model(const std::filesystem::path &path) {
     model.s2_std = read_floats(in, model.s2_in_dim);
     model.log_simplex = read_floats(in, static_cast<std::size_t>(model.num_presets) * 3);
     model.s2_layers = read_layers(in);
+    const auto fixed = read_floats(in, 3);
+    std::ranges::copy(fixed, model.fixed_weights.begin());
     return model;
 }
 
-std::vector<double> predict_marginal_curves(std::span<const StudentModel> fold_models,
-                                            std::span<const std::uint32_t> fold_ids,
-                                            const TrajectoryFeatureTable &feats,
-                                            std::span<const std::size_t> lengths) {
+std::vector<double> predict_marginal_curves(const StudentModel &model,
+                                            const TrajectoryFeatureTable &feats) {
     const std::size_t num_trajs = feats.num_trajs;
-    const std::size_t num_features = fold_models[0].s1_in_dim;
-    const std::size_t num_anchors = fold_models[0].num_anchors;
-    const bool is_multifold = fold_models.size() > 1;
-    if (feats.feature_names.size() != num_features || (is_multifold && fold_ids.size() != num_trajs))
-        throw std::invalid_argument("dimension mismatch in predict_marginal_curves");
+    const std::size_t num_features = model.s1_in_dim;
+    const std::size_t num_anchors = model.num_anchors;
+    if (feats.feature_names.size() != num_features)
+        throw std::invalid_argument("student model expects a different feature count");
 
     std::vector<double> marginal_curves(num_trajs * num_anchors, 0.0);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
-        const auto &model = fold_models[is_multifold ? fold_ids[traj_idx] : 0];
         std::vector<float> input(num_features), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)
             input[feat_idx] = (feature_row[feat_idx] - model.s1_mean[feat_idx]) / model.s1_std[feat_idx];
         run_mlp(model.s1_layers, input, activations, scratch);
 
+        // Softplus drops keep the curve strictly decreasing, as in training
         double current_val = static_cast<double>(activations[0]);
         double *curve_out = marginal_curves.data() + traj_idx * num_anchors;
         curve_out[0] = current_val;
@@ -205,31 +204,6 @@ std::vector<double> predict_marginal_curves(std::span<const StudentModel> fold_m
             curve_out[anchor_idx] = current_val;
         }
     });
-
-    // Align fold dual prices at 1% reference share before merging into one global water-fill
-    if (is_multifold) {
-        const auto anchor_steps = anchor_spacings(fold_models[0].log_anchors);
-        for (std::size_t fold = 0; fold < fold_models.size(); ++fold) {
-            std::vector<std::size_t> fold_trajs;
-            std::size_t total_points = 0, total_endpoints = 0;
-            for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx) {
-                if (fold_ids[traj_idx] == fold) {
-                    fold_trajs.push_back(traj_idx);
-                    total_points += lengths[traj_idx];
-                    total_endpoints += std::min<std::size_t>(2, lengths[traj_idx]);
-                }
-            }
-            const double ref_budget =
-                static_cast<double>(total_endpoints) +
-                0.01 * static_cast<double>(total_points - total_endpoints);
-            const double eta_ref = bisect_water_level(marginal_curves, lengths, fold_trajs,
-                                                      ref_budget, fold_models[0].log_anchors,
-                                                      anchor_steps);
-            for (std::size_t traj_idx : fold_trajs)
-                for (std::size_t anchor_idx = 0; anchor_idx < num_anchors; ++anchor_idx)
-                    marginal_curves[traj_idx * num_anchors + anchor_idx] -= eta_ref;
-        }
-    }
     return marginal_curves;
 }
 
@@ -313,23 +287,19 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
     return budgets;
 }
 
-std::vector<SubmodularWeights> predict_submodular_weights(std::span<const StudentModel> fold_models,
-                                                          std::span<const std::uint32_t> fold_ids,
+std::vector<SubmodularWeights> predict_submodular_weights(const StudentModel &model,
                                                           const TrajectoryFeatureTable &feats,
                                                           std::span<const std::size_t> lengths,
                                                           std::span<const std::size_t> budgets,
                                                           int rb_passes) {
     const std::size_t num_trajs = feats.num_trajs;
-    const std::size_t num_features = fold_models[0].s1_in_dim;
-    const std::size_t num_presets = fold_models[0].num_presets;
-    const bool is_multifold = fold_models.size() > 1;
-    if (feats.feature_names.size() + 3 != fold_models[0].s2_in_dim ||
-        (is_multifold && fold_ids.size() != num_trajs))
-        throw std::invalid_argument("dimension mismatch in predict_submodular_weights");
+    const std::size_t num_features = model.s1_in_dim;
+    const std::size_t num_presets = model.num_presets;
+    if (feats.feature_names.size() + 3 != model.s2_in_dim)
+        throw std::invalid_argument("student model expects a different feature count");
 
     std::vector<SubmodularWeights> weights_out(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
-        const auto &model = fold_models[is_multifold ? fold_ids[traj_idx] : 0];
         std::vector<float> input(num_features + 3), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)

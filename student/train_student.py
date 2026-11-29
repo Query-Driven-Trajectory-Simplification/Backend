@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
-Offline Student Trainer (Stage 1 DWF-Alloc + Stage 2 Param-Submod).
-Reads a C++ `student_tool export` + `fit-simplex` directory, trains both tiny MLPs,
-and exports a single self-contained ~49 KB binary (`student_model.bin`) for pure-C++ inference.
+Student trainer. Reads a `student_tool export` + `fit-simplex` directory and writes one binary
+model for the C++ side.
+
+Stage 1: an MLP predicts each trajectory's decreasing log marginal-value curve; water-filling at
+one price turns the curves into budgets. Trained through the water-filling to reproduce the
+teacher's budgets at every training share at once.
+Stage 2: an MLP predicts a distribution over selector presets. Targets come from the teacher's own
+per-trajectory value of each preset's output (fit-simplex): softmax of the fraction of the best
+preset's gain each preset loses, divided by tau, weighted by how much value the choice decides.
 """
 
 from __future__ import annotations
@@ -21,7 +27,7 @@ import torch.nn.functional as F
 ANCHORS = np.array([2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512], dtype=np.float32)
 LOG_ANCHORS = np.log(ANCHORS)
 MODEL_MAGIC = 0x53544431  # "STD1"
-MODEL_VERSION = 1
+MODEL_VERSION = 2  # 2: fixed preset weights at the end
 
 
 def load_export(export_dir: Path):
@@ -29,9 +35,9 @@ def load_export(export_dir: Path):
     num_trajs, num_features = int(meta["num_trajs"]), int(meta["num_features"])
     features = np.fromfile(export_dir / "features.bin", dtype=np.float32).reshape(num_trajs, num_features)
     lengths = np.fromfile(export_dir / "lengths.bin", dtype=np.uint32).astype(np.int64)
-    shares = [float(share) for share in meta.get("shares", [0.0025, 0.01, 0.02])]
-    simplex = np.array(json.loads((export_dir / "presets.json").read_text()), dtype=np.float32)
-    return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), lengths, shares, np.log(simplex)
+    shares = [float(share) for share in meta["train_shares"]]
+    simplex = np.array(json.loads((export_dir / "presets.json").read_text()), dtype=np.float64)
+    return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), lengths, shares, simplex
 
 
 def standardize(features: np.ndarray):
@@ -145,12 +151,30 @@ def train_stage1(
     return model, mean, std
 
 
+def stage2_targets(train_dir: Path, share: float, budgets: np.ndarray, num_presets: int, tau: float):
+    """Soft targets and weights over presets for trajectories whose preset choice matters.
+
+    r_p = (s_p - max s) / (max s - s_endpoints) is the fraction of the best preset's gain over
+    endpoints only that preset p loses; target = softmax(r / tau). Weight = max s - min s, the
+    teacher value the choice decides."""
+    scores = np.fromfile(train_dir / f"preset_scores_{share:g}.bin", dtype=np.float64).reshape(-1, num_presets)
+    base = np.fromfile(train_dir / f"label_base_{share:g}.bin", dtype=np.float64).reshape(-1, 2)
+    best, worst = scores.max(axis=1), scores.min(axis=1)
+    gain = best - base[:, 0]
+    active = (budgets > 2) & (gain > 1e-12) & (best - worst > 1e-15)
+    rel = (scores[active] - best[active, None]) / gain[active, None]
+    logits = np.clip(rel / tau, -30.0, 0.0)
+    probs = np.exp(logits)
+    return active, probs / probs.sum(axis=1, keepdims=True), (best - worst)[active], scores
+
+
 def train_stage2(
     train_dir: Path,
     features: np.ndarray,
     lengths: np.ndarray,
     budgets: dict[float, np.ndarray],
     num_presets: int,
+    tau: float,
     epochs: int,
     seed: int,
     device: str,
@@ -158,21 +182,18 @@ def train_stage2(
     torch.manual_seed(seed)
     np.random.seed(seed)
     feature_blocks, target_probs, sample_weights = [], [], []
+    total_scores = np.zeros(num_presets)
     for share, teacher_budgets in budgets.items():
-        preset_losses = np.fromfile(train_dir / f"preset_losses_{share:g}.bin", dtype=np.float32).reshape(
-            len(lengths), num_presets
-        )
-        active = teacher_budgets > 2
+        active, probs, stake, scores = stage2_targets(train_dir, share, teacher_budgets, num_presets, tau)
+        total_scores += scores.sum(axis=0)
         budget_f = np.maximum(2.0, teacher_budgets[active].astype(np.float32))
         length_f = np.maximum(2.0, lengths[active].astype(np.float32))
         feature_blocks.append(
             np.hstack([features[active], np.stack([np.log(budget_f), budget_f / length_f, np.log(length_f / budget_f)], axis=1)])
         )
-        # Boltzmann soft target over simplex presets (tau=0.25 focuses mass on best-matching presets)
-        shifted_losses = preset_losses[active] - preset_losses[active].min(axis=1, keepdims=True)
-        boltzmann_weights = np.exp(np.clip(-shifted_losses / 0.25, -30.0, 0.0))
-        target_probs.append(boltzmann_weights / boltzmann_weights.sum(axis=1, keepdims=True))
-        sample_weights.append(np.log(budget_f))
+        target_probs.append(probs)
+        sample_weights.append(stake / stake.mean())  # each share counts equally
+        print(f"  stage 2 share {share:g}: {active.sum()} of {len(active)} trajectories with a choice")
 
     norm_features, mean, std = standardize(np.vstack(feature_blocks))
     features_t = torch.from_numpy(norm_features).to(device)
@@ -199,7 +220,9 @@ def train_stage2(
             optimizer.step()
         scheduler.step()
     model.eval()
-    return model, mean, std
+    # Fixed-weight baseline: the preset with the highest total teacher value on the labels
+    fixed_preset = int(total_scores.argmax())
+    return model, mean, std, fixed_preset
 
 
 def save_model(
@@ -211,6 +234,7 @@ def save_model(
     s2_mean,
     s2_std,
     log_simplex: np.ndarray,
+    fixed_weights: np.ndarray,
 ):
     def write_u32(out_file, val: int) -> None:
         out_file.write(struct.pack("<I", int(val)))
@@ -260,17 +284,19 @@ def save_model(
         write_f32(out_file, s2_std)
         write_f32(out_file, log_simplex)
         write_seq(out_file, weight_net)
+        write_f32(out_file, fixed_weights)
 
 
 def train_and_export(
     train_dir: Path,
     out_model: Path,
+    tau: float,
     epochs_s1: int = 350,
     epochs_s2: int = 60,
     seed: int = 42,
 ) -> Path:
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    features, lengths, shares, log_simplex = load_export(train_dir)
+    features, lengths, shares, presets = load_export(train_dir)
     budgets = {
         share: np.fromfile(train_dir / f"teacher_budgets_{share:g}.bin", dtype=np.uint32).astype(np.int64)
         for share in shares
@@ -278,14 +304,17 @@ def train_and_export(
     t_start = time.perf_counter()
     budget_net, s1_mean, s1_std = train_stage1(features, lengths, budgets, epochs_s1, seed, device)
     t_stage1 = time.perf_counter()
-    weight_net, s2_mean, s2_std = train_stage2(
-        train_dir, features, lengths, budgets, len(log_simplex), epochs_s2, seed, device
+    weight_net, s2_mean, s2_std, fixed_preset = train_stage2(
+        train_dir, features, lengths, budgets, len(presets), tau, epochs_s2, seed, device
     )
     t_stage2 = time.perf_counter()
-    save_model(out_model, budget_net, s1_mean, s1_std, weight_net, s2_mean, s2_std, log_simplex)
+    save_model(
+        out_model, budget_net, s1_mean, s1_std, weight_net, s2_mean, s2_std,
+        np.log(presets).astype(np.float32), presets[fixed_preset].astype(np.float32),
+    )
     print(
-        f"Saved {out_model} ({out_model.stat().st_size / 1024:.1f} KB) | "
-        f"S1 {t_stage1 - t_start:.1f}s, S2 {t_stage2 - t_stage1:.1f}s"
+        f"Saved {out_model} ({out_model.stat().st_size / 1024:.1f} KB) | tau {tau:g} | "
+        f"fixed preset {presets[fixed_preset].tolist()} | S1 {t_stage1 - t_start:.1f}s, S2 {t_stage2 - t_stage1:.1f}s"
     )
     return out_model
 
@@ -294,9 +323,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train-dir", type=Path, required=True)
     parser.add_argument("--out-model", type=Path, required=True)
+    parser.add_argument("--tau", type=float, required=True)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    train_and_export(args.train_dir, args.out_model, seed=args.seed)
+    train_and_export(args.train_dir, args.out_model, args.tau, seed=args.seed)
 
 
 if __name__ == "__main__":

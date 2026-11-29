@@ -8,6 +8,7 @@
 #include "backend/engine/query/where_at_query.hpp"
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/split/split.hpp"
+#include "backend/engine/student/submodular_solver.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
@@ -54,5 +55,8 @@ std::vector<double> teacher_extra_join_eps_m(const Config &config);
 teacher::WorkloadConfig teacher_workload_config(const Config &config);
 
 teacher::ObjectiveConfig teacher_objective_config(const Config &config);
+
+// The test where-at tolerance ramp and probe gap, for the student's selector
+student::SelectorShape student_selector_shape(const Config &config);
 
 } // namespace pipeline

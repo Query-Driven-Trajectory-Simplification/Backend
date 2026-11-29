@@ -28,22 +28,24 @@ inline bool point_in_box(const query::RangeBox &box, std::int64_t t, double x, d
 
 } // namespace
 
-SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::size_t target_boxes,
-                                            std::uint64_t seed) {
+SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db,
+                                            const query::RangeConfig &shape,
+                                            std::size_t target_boxes, std::uint64_t seed) {
     const std::size_t num_trajs = db.size();
     SampledRangeIndex index;
     index.uncov_boxes.resize(num_trajs);
     index.uncov_weight.assign(num_trajs, 0.0);
     index.ep_weight.assign(num_trajs, 0.0);
     index.uncov_count_norm.assign(num_trajs, 0.0);
-    if (num_trajs < 5 || target_boxes == 0)
+    if (num_trajs < shape.min_results || target_boxes == 0)
         return index;
 
-    // 1. Build exact 1km x 1km x 7d inverted grid of trajectory IDs (~18 ms on 16.26M pts)
-    constexpr double kCellMeters = 1000.0;
-    constexpr double kInvCell = 1.0 / kCellMeters;
-    constexpr std::int64_t kTimeBinSec = 604800; // 7 days
-    constexpr double kInvTime = 1.0 / static_cast<double>(kTimeBinSec);
+    // Grid cells as large as a box, so a box overlaps at most 2 cells per axis
+    const double inv_cell = 1.0 / shape.box_size_m;
+    const double inv_time = 1.0 / static_cast<double>(std::max<std::int64_t>(1, shape.window_seconds));
+    const double half_size = shape.box_size_m / 2;
+    const std::int64_t before = shape.window_seconds / 2;
+    const std::int64_t after = shape.window_seconds - before;
 
     std::vector<std::size_t> point_offsets(num_trajs + 1, 0);
     for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx)
@@ -59,10 +61,10 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
         keys.reserve(32);
         std::uint64_t prev_key = 0;
         for (std::size_t pt_idx = 0; pt_idx < traj.size(); ++pt_idx) {
-            const auto gx = static_cast<std::int32_t>(std::floor(traj.x[pt_idx] * kInvCell));
-            const auto gy = static_cast<std::int32_t>(std::floor(traj.y[pt_idx] * kInvCell));
+            const auto gx = static_cast<std::int32_t>(std::floor(traj.x[pt_idx] * inv_cell));
+            const auto gy = static_cast<std::int32_t>(std::floor(traj.y[pt_idx] * inv_cell));
             const auto gt = static_cast<std::int32_t>(
-                std::floor(static_cast<double>(traj.t[pt_idx]) * kInvTime));
+                std::floor(static_cast<double>(traj.t[pt_idx]) * inv_time));
             const std::uint64_t key = pack_grid_3d(gx, gy, gt);
             if (pt_idx == 0 || key != prev_key) {
                 keys.push_back(key);
@@ -79,7 +81,6 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
         for (std::uint64_t key : traj_cell_keys[traj_idx])
             inverted_grid[key].push_back(static_cast<std::uint32_t>(traj_idx));
 
-    // 2. Sample candidate centres in parallel using 2x2x2 = 8 exact grid cell lookups
     const std::size_t num_candidates = static_cast<std::size_t>(target_boxes * 2.2);
     std::vector<std::uint64_t> random_point_ids(num_candidates);
     std::vector<double> accept_draws(num_candidates);
@@ -106,18 +107,18 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
         const auto center_traj = db.trajectory(center_traj_idx);
         const std::size_t local_pt = global_pt - point_offsets[center_traj_idx];
         const query::RangeBox box{
-            center_traj.x[local_pt] - 500.0, center_traj.x[local_pt] + 500.0,
-            center_traj.y[local_pt] - 500.0, center_traj.y[local_pt] + 500.0,
-            center_traj.t[local_pt] - 302400, center_traj.t[local_pt] + 302400,
+            center_traj.x[local_pt] - half_size, center_traj.x[local_pt] + half_size,
+            center_traj.y[local_pt] - half_size, center_traj.y[local_pt] + half_size,
+            center_traj.t[local_pt] - before,    center_traj.t[local_pt] + after,
         };
-        const auto gx_min = static_cast<std::int32_t>(std::floor(box.x_min * kInvCell));
-        const auto gx_max = static_cast<std::int32_t>(std::floor(box.x_max * kInvCell));
-        const auto gy_min = static_cast<std::int32_t>(std::floor(box.y_min * kInvCell));
-        const auto gy_max = static_cast<std::int32_t>(std::floor(box.y_max * kInvCell));
+        const auto gx_min = static_cast<std::int32_t>(std::floor(box.x_min * inv_cell));
+        const auto gx_max = static_cast<std::int32_t>(std::floor(box.x_max * inv_cell));
+        const auto gy_min = static_cast<std::int32_t>(std::floor(box.y_min * inv_cell));
+        const auto gy_max = static_cast<std::int32_t>(std::floor(box.y_max * inv_cell));
         const auto gt_min =
-            static_cast<std::int32_t>(std::floor(static_cast<double>(box.t_min) * kInvTime));
+            static_cast<std::int32_t>(std::floor(static_cast<double>(box.t_min) * inv_time));
         const auto gt_max =
-            static_cast<std::int32_t>(std::floor(static_cast<double>(box.t_max) * kInvTime));
+            static_cast<std::int32_t>(std::floor(static_cast<double>(box.t_max) * inv_time));
 
         std::vector<std::uint32_t> candidate_trajs;
         candidate_trajs.reserve(64);
@@ -129,12 +130,12 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
                         candidate_trajs.insert(candidate_trajs.end(), it->second.begin(),
                                                it->second.end());
                 }
-        if (candidate_trajs.size() < 5)
+        if (candidate_trajs.size() < shape.min_results)
             return;
         std::ranges::sort(candidate_trajs);
         candidate_trajs.erase(std::unique(candidate_trajs.begin(), candidate_trajs.end()),
                               candidate_trajs.end());
-        if (candidate_trajs.size() < 5)
+        if (candidate_trajs.size() < shape.min_results)
             return;
 
         std::size_t match_count = 0;
@@ -154,9 +155,12 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
             else
                 uncovered_trajs.push_back(traj_idx);
         }
-        if (match_count < 5)
+        // The test generator's rule: below full_accept_at, accept with probability count / full
+        const auto full = static_cast<double>(shape.full_accept_at);
+        if (match_count < shape.min_results)
             return;
-        if (match_count < 20 && accept_draws[cand_idx] * 20.0 >= static_cast<double>(match_count))
+        if (match_count < shape.full_accept_at &&
+            accept_draws[cand_idx] * full >= static_cast<double>(match_count))
             return;
 
         is_accepted[cand_idx] = 1;
@@ -166,7 +170,6 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db, std::s
         sampled[cand_idx].endpoint_covered_trajs = std::move(endpoint_covered_trajs);
     });
 
-    // 3. Invert valid boxes into per-trajectory uncovered lists + exact scale-invariant stats
     for (std::size_t cand_idx = 0; cand_idx < num_candidates && index.valid_boxes < target_boxes;
          ++cand_idx) {
         if (!is_accepted[cand_idx])

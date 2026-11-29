@@ -16,9 +16,10 @@ struct TrajectoryFeatureTable {
     std::vector<float> values;
 };
 
-// Extract the compact 11-feature zero-Frechet set:
-//   Single-trip (6): log_n, log_arc, log_cells_1km, log_rdp_err_2, log_rdp_err_8, log_sed_err_8
-//   Database    (5): sig5_cnt_200, log_sig5_d1, log_rng_uncov, log_rng_boxes, rng_ep_frac
+// 11 features per trajectory, none needing Fréchet distances:
+//   trajectory (6): log_n, log_arc, log_cells_1km, log_rdp_err_2, log_rdp_err_8, log_sed_err_8
+//   database   (5): log_sig5_cnt_200, log_sig5_d1, log_rng_uncov, log_rng_boxes, rng_ep_frac
+// The database features depend on its density, so train and apply on databases of similar size
 TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
                                                    const SampledRangeIndex *range_idx = nullptr);
 

@@ -129,7 +129,6 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
     TrajectoryFeatureTable table;
     table.num_trajs = num_trajs;
 
-    // Compact 11-feature zero-Frechet set (6 single-trip + 5 database context)
     table.feature_names = {
         "log_n",
         "log_arc",
@@ -137,7 +136,7 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         "log_rdp_err_2",
         "log_rdp_err_8",
         "log_sed_err_8",
-        "sig5_cnt_200",
+        "log_sig5_cnt_200",
         "log_sig5_d1",
         "log_rng_uncov",
         "log_rng_boxes",
@@ -172,8 +171,6 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
             .push_back(traj_idx);
     }
 
-    const double log_db_size = std::log1p(static_cast<double>(std::max<std::size_t>(1, num_trajs)));
-
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
         const auto traj = db.trajectory(traj_idx);
         const std::size_t num_pts = traj.size();
@@ -183,7 +180,7 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
             feature_row[col++] = std::isfinite(val) ? static_cast<float>(val) : 0.0f;
         };
 
-        // Single-trip features (6)
+        // Trajectory alone
         std::unordered_set<std::uint64_t> cells_1km;
         cells_1km.reserve(16);
         std::uint64_t prev_cell = 0;
@@ -208,8 +205,9 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         push_feature(std::log1p(rdp_err_8));
         push_feature(std::log1p(sed_err_8));
 
-        // Database-context features (5, zero Frechet)
-        // 5-point signature neighbor count <= 200m and nearest neighbor distance
+        // Database context, without Fréchet: trajectories whose 5-point arc-length signature is
+        // within 200 m (absolute count: kNN and join competition grow with density), and the
+        // nearest signature distance
         const auto &sig_i = signatures[traj_idx];
         std::size_t near_neighbor_count = 0;
         double nearest_sig_dist = std::numeric_limits<double>::infinity();
@@ -243,10 +241,10 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         if (!std::isfinite(nearest_sig_dist))
             nearest_sig_dist = 5000.0;
 
-        push_feature(std::log1p(static_cast<double>(near_neighbor_count)) / log_db_size);
+        push_feature(std::log1p(static_cast<double>(near_neighbor_count)));
         push_feature(std::log1p(nearest_sig_dist));
 
-        // Exact sampled Range features (scale-invariant across DB size and box count)
+        // Sampled range boxes, scaled by N / valid boxes
         if (range_idx != nullptr && range_idx->valid_boxes > 0) {
             const double uncovered_weight = range_idx->uncov_weight[traj_idx];
             const double endpoint_weight = range_idx->ep_weight[traj_idx];

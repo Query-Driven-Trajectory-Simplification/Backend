@@ -12,13 +12,11 @@ namespace student {
 
 namespace {
 
-// Exact 25m -> 200m linear ramp in [0, 1] matching Where-At & Shape
-inline double ramp_unit(double dist_m) {
-    if (dist_m <= 25.0)
-        return 1.0;
-    if (dist_m >= 200.0)
-        return 0.0;
-    return (200.0 - dist_m) / 175.0;
+// The where-at tolerance ramp, used for both the where-at and the arc shape term
+inline double ramp_unit(double dist_m, const SelectorShape &shape) {
+    return std::clamp((shape.max_tolerance_m - dist_m) /
+                          (shape.max_tolerance_m - shape.min_tolerance_m),
+                      0.0, 1.0);
 }
 
 struct Probe {
@@ -27,7 +25,8 @@ struct Probe {
     double y;
 };
 
-std::vector<Probe> build_probes(const core::TrajectoryView &traj, std::size_t count = 64) {
+std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
+                                std::size_t count = 64) {
     const std::size_t traj_len = traj.size();
     if (traj_len < 2)
         return {};
@@ -36,7 +35,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, std::size_t co
     if (end_t <= start_t)
         return {};
 
-    // Collect eligible intervals (gap <= 60s, matching geolife.json where_at.max_gap_seconds)
+    // Intervals the where-at generator probes: gaps up to max_gap_seconds
     std::vector<double> cumulative_duration;
     std::vector<std::size_t> segment_indices;
     cumulative_duration.reserve(traj_len);
@@ -44,7 +43,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, std::size_t co
     double total_duration = 0.0;
     for (std::size_t idx = 0; idx + 1 < traj_len; ++idx) {
         const double dt = static_cast<double>(traj.t[idx + 1] - traj.t[idx]);
-        if (dt > 0.0 && dt <= 60.0) {
+        if (dt > 0.0 && dt <= max_gap_seconds) {
             total_duration += dt;
             cumulative_duration.push_back(total_duration);
             segment_indices.push_back(idx);
@@ -53,7 +52,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, std::size_t co
     std::vector<Probe> probes;
     probes.reserve(count);
     if (total_duration <= 0.0) {
-        // Fallback uniform over full time span
+        // No probe-able interval: spread probes over the whole time span
         for (std::size_t probe_idx = 0; probe_idx < count; ++probe_idx) {
             const double probe_t =
                 start_t + ((static_cast<double>(probe_idx) + 0.5) / static_cast<double>(count)) *
@@ -99,10 +98,9 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, std::size_t co
 }
 
 struct RangeCoverageModel {
-    // Each sampled 1km x 7d uncovered Range box gets a compact ID 0..B-1
-    std::vector<double> unit_weights;
+    std::vector<double> unit_weights; // per uncovered box some pool point can cover
     double total_weight = 1.0;
-    // For each candidate j in 0..pool_size-1: list of box IDs covered by placing a knot at pool[j]
+    // Per pool position, the boxes a knot there covers
     std::vector<std::vector<std::uint16_t>> candidate_covers;
 };
 
@@ -114,7 +112,7 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
     const std::size_t pool_size = pool.size();
     model.candidate_covers.resize(pool_size);
     if (pool_size == 0 || boxes.empty())
-        return model; // Zero uncovered valid [5, 20] Range boxes -> spend budget on Geo & Where-At
+        return model; // no uncovered boxes: the budget goes to shape and where-at
 
     const std::size_t num_boxes = std::min<std::size_t>(boxes.size(), 65000);
     double box_weight_sum = 0.0;
@@ -150,10 +148,11 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
     return model;
 }
 
+// Over the pool points between two knots, not every original point
 struct SegmentScores {
-    double shape_arc_sum = 0.0; // exact trapezoidal arc-weighted shape in [0, seg_arc]
-    double ped_l1_sum = 0.0;    // exact trapezoidal arc-weighted L1 perpendicular error (m * m)
-    double max_dev = 0.0;       // exact max perpendicular segment distance (m)
+    double shape_arc_sum = 0.0; // trapezoidal arc-weighted ramp of perpendicular error
+    double ped_l1_sum = 0.0;    // trapezoidal arc-weighted perpendicular error (m * m)
+    double max_dev = 0.0;       // max perpendicular distance (m)
     double wa_sum = 0.0;        // sum of ramp_unit over probes in [t_a, t_b)
 };
 
@@ -161,14 +160,14 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
                                   std::span<const std::size_t> pool,
                                   std::span<const double> arc_pool, std::span<const Probe> probes,
                                   std::span<const std::size_t> probe_start_of_cand,
-                                  std::size_t start_pos, std::size_t end_pos) {
+                                  const SelectorShape &shape, std::size_t start_pos,
+                                  std::size_t end_pos) {
     SegmentScores scores;
     const std::size_t start_idx = pool[start_pos], end_idx = pool[end_pos];
     const double ax = traj.x[start_idx], ay = traj.y[start_idx];
     const double bx = traj.x[end_idx], by = traj.y[end_idx];
     const double seg_dx = bx - ax, seg_dy = by - ay;
 
-    // 1. Exact perpendicular segment distance + trapezoidal arc-weighted shape & L1 error
     double max_dev = 0.0;
     double arc_sum = 0.0;
     double l1_sum = 0.0;
@@ -184,7 +183,7 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
                 traj.x[pt_idx], traj.y[pt_idx], ax, ay, bx, by));
             if (dist > max_dev)
                 max_dev = dist;
-            ramp = ramp_unit(dist);
+            ramp = ramp_unit(dist, shape);
         }
         if (arc_step > 0.0) {
             arc_sum += arc_step * 0.5 * (prev_ramp + ramp);
@@ -197,7 +196,6 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
     scores.ped_l1_sum = l1_sum;
     scores.max_dev = max_dev;
 
-    // 2. Where-At over probes in [probe_start_of_cand[start_pos], probe_start_of_cand[end_pos])
     const std::size_t probe_begin = probe_start_of_cand[start_pos];
     const std::size_t probe_end = probe_start_of_cand[end_pos];
     const double start_t = static_cast<double>(traj.t[start_idx]);
@@ -210,7 +208,7 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
         const double interp_y = ay + frac * seg_dy;
         const double dist =
             std::hypot(interp_x - probes[probe_idx].x, interp_y - probes[probe_idx].y);
-        where_at_sum += ramp_unit(dist);
+        where_at_sum += ramp_unit(dist, shape);
     }
     scores.wa_sum = where_at_sum;
     return scores;
@@ -221,6 +219,7 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
 std::vector<std::size_t>
 submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
                             std::size_t budget, const SubmodularWeights &weights,
+                            const SelectorShape &shape,
                             std::span<const SampledRangeBox> uncov_boxes, double uncov_frac) {
     const std::size_t traj_len = traj.size();
     const std::size_t pool_size = pool.size();
@@ -256,7 +255,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
         arc_pool[pool_pos] = full_arc[pool[pool_pos]];
     const double inv_total_arc = 1.0 / std::max(1.0, arc_pool.back());
 
-    const auto probes = build_probes(traj, 64);
+    const auto probes = build_probes(traj, shape.max_gap_seconds, 64);
     const double inv_probes = probes.empty() ? 0.0 : 1.0 / static_cast<double>(probes.size());
     std::vector<std::size_t> probe_start(pool_size, probes.size());
     {
@@ -290,7 +289,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
         return gain / range_model.total_weight;
     };
 
-    // Active kept pool positions (kept sorted)
+    // Kept pool positions, sorted
     std::vector<std::size_t> kept_positions;
     kept_positions.reserve(budget);
     kept_positions.push_back(0);
@@ -298,22 +297,21 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
     add_cover(0);
     add_cover(pool_size - 1);
 
-    // Track current segment scores for each interval (kept_positions[seg], kept_positions[seg + 1])
+    // segment_scores[seg] covers (kept_positions[seg], kept_positions[seg + 1])
     std::vector<SegmentScores> segment_scores;
     segment_scores.reserve(budget);
     segment_scores.push_back(
-        eval_segment_scores(traj, pool, arc_pool, probes, probe_start, 0, pool_size - 1));
+        eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, 0, pool_size - 1));
 
-    // Greedy submodular insertion: at each step pick the candidate maximizing
-    //   w_geo * geo_gain + w_wa * where_at_gain + w_rng * range_gain
-    // Scan up to 8 candidates inside each active segment: max-PED, max-SED, highest uncovered-Range,
-    // plus 5 uniformly spaced interior positions.
+    // Greedy insertion of the point maximising w_geo * geo_gain + w_wa * where_at_gain +
+    // w_rng * range_gain. Per segment only 8 candidates are tried: max PED, max SED, best range
+    // gain and 5 evenly spaced positions
     while (kept_positions.size() < budget) {
         double best_gain = -1e18;
         std::size_t best_seg = 0;
         std::size_t best_pos = 0;
 
-        // Current whole-trajectory max perpendicular deviation (for L_inf Shape term)
+        // Largest and second largest segment deviation, for the max-deviation term
         double global_max_dev = 0.0;
         std::size_t max_dev_seg = 0;
         for (std::size_t seg = 0; seg < segment_scores.size(); ++seg) {
@@ -335,8 +333,6 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
             const auto &base_scores = segment_scores[seg];
             const bool is_worst_seg = (seg == max_dev_seg);
 
-            // Pick a compact candidate set inside (start_pos, end_pos):
-            // (a) max-PED point, (b) max-SED point, (c) highest uncovered-Range point, (d) 5 uniform points
             const std::size_t start_idx = pool[start_pos], end_idx = pool[end_pos];
             const double ax = traj.x[start_idx], ay = traj.y[start_idx];
             const double bx = traj.x[end_idx], by = traj.y[end_idx];
@@ -393,11 +389,11 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                 if (cand_pos <= start_pos || cand_pos >= end_pos)
                     continue;
                 const auto left_scores =
-                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, start_pos, cand_pos);
+                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, start_pos, cand_pos);
                 const auto right_scores =
-                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, cand_pos, end_pos);
+                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, cand_pos, end_pos);
 
-                // Exact RDP point deviation (never vanishes on S-curves!) + L1 area drop + arc shape
+                // Deviation of the inserted point itself, so the gain does not vanish on S-curves
                 const std::size_t pt_idx = pool[cand_pos];
                 const double perp_dist = std::sqrt(selection::distance::squared_segment_distance(
                     traj.x[pt_idx], traj.y[pt_idx], ax, ay, bx, by));
@@ -442,13 +438,14 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                               best_pos);
         add_cover(best_pos);
         segment_scores[best_seg] =
-            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, start_pos, best_pos);
+            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, start_pos, best_pos);
         segment_scores.insert(
             segment_scores.begin() + static_cast<std::ptrdiff_t>(best_seg + 1),
-            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, best_pos, end_pos));
+            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, best_pos, end_pos));
     }
 
-    // Fast Red-Black Free-Knot Polish optimizing the EXACT same 3-term objective
+    // Knot polishing, odd knots then even knots. Its shape score differs from the greedy gain
+    // above: it scores the two segments' state, not the inserted point's deviation
     for (int pass = 0; pass < weights.rb_passes; ++pass) {
         bool changed = false;
         for (int parity = 1; parity <= 2; ++parity) {
@@ -460,7 +457,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                     continue;
                 const std::size_t original_pos = kept_positions[knot_idx];
 
-                // Compute max_dev across all OTHER segments for exact L_inf
+                // Largest deviation outside the two segments this knot bounds
                 double other_max_dev = 0.0;
                 for (std::size_t seg = 0; seg < segment_scores.size(); ++seg)
                     if (seg != knot_idx - 1 && seg != knot_idx &&
@@ -471,9 +468,9 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
 
                 auto eval_knot_position = [&](std::size_t cand_pos) -> double {
                     const auto left_scores = eval_segment_scores(
-                        traj, pool, arc_pool, probes, probe_start, left_pos, cand_pos);
+                        traj, pool, arc_pool, probes, probe_start, shape, left_pos, cand_pos);
                     const auto right_scores = eval_segment_scores(
-                        traj, pool, arc_pool, probes, probe_start, cand_pos, right_pos);
+                        traj, pool, arc_pool, probes, probe_start, shape, cand_pos, right_pos);
                     const double geo_arc =
                         (left_scores.shape_arc_sum + right_scores.shape_arc_sum) * inv_total_arc;
                     const double geo_l1 =
@@ -493,7 +490,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                 std::size_t best_pos = original_pos;
                 double best_score = eval_knot_position(original_pos);
 
-                // Coarse scan across (left_pos, right_pos) + local halving
+                // Coarse scan of (left_pos, right_pos), then a halving local search
                 const std::size_t span = right_pos - left_pos - 1;
                 const std::size_t num_coarse = std::min<std::size_t>(10, span);
                 for (std::size_t step_idx = 1; step_idx <= num_coarse; ++step_idx) {
@@ -534,9 +531,9 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                 add_cover(best_pos);
                 if (best_pos != original_pos) {
                     segment_scores[knot_idx - 1] = eval_segment_scores(
-                        traj, pool, arc_pool, probes, probe_start, left_pos, best_pos);
+                        traj, pool, arc_pool, probes, probe_start, shape, left_pos, best_pos);
                     segment_scores[knot_idx] = eval_segment_scores(
-                        traj, pool, arc_pool, probes, probe_start, best_pos, right_pos);
+                        traj, pool, arc_pool, probes, probe_start, shape, best_pos, right_pos);
                     changed = true;
                 }
             }
