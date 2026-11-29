@@ -95,7 +95,8 @@ std::vector<double> anchor_spacings(std::span<const float> log_anchors) {
 }
 
 // Continuous budget b_i(eta) obtained by inverting piecewise-linear log-marginal curve at level
-// eta.
+// eta. This and bisect_water_level mirror eval_continuous_budget and differentiable_water_filling
+// in student/train_student.py
 double continuous_budget_for_curve(const double *curve, std::size_t num_anchors,
                                    std::size_t traj_len, double eta,
                                    std::span<const float> log_anchors,

@@ -78,6 +78,7 @@ class MonotoneMarginalCurveNet(nn.Module):
 def eval_continuous_budget(
     marginal_curves: torch.Tensor, eta: torch.Tensor, lengths: torch.Tensor, log_anchors: torch.Tensor
 ):
+    # Mirrors continuous_budget_for_curve in student_model.cpp
     frac = torch.clamp(
         (marginal_curves[:, :-1] - eta) / (marginal_curves[:, :-1] - marginal_curves[:, 1:]), 0.0, 1.0
     )
@@ -92,8 +93,9 @@ def differentiable_water_filling(
 ):
     """1D Lagrangian water-filling with exact Implicit Function Theorem (IFT) backward pass."""
     with torch.no_grad():
+        # Same bounds and steps as bisect_water_level in student_model.cpp
         low_eta, high_eta = marginal_curves.min() - 15.0, marginal_curves.max() + 2.0
-        for _ in range(36):
+        for _ in range(44):
             mid_eta = 0.5 * (low_eta + high_eta)
             if eval_continuous_budget(marginal_curves, mid_eta, lengths, log_anchors).sum() > total_budget:
                 low_eta = mid_eta
