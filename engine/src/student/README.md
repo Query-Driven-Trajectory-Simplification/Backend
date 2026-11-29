@@ -21,9 +21,9 @@ per-trajectory choice of points.
 ## Labels
 
 - Stage 1: the teacher's budgets at `student.train_shares`.
-- Stage 2 (`student_tool fit-simplex`): at each trajectory's teacher budget, every preset's selector
-  output is scored by the teacher's own per-trajectory value, `Objective::independent_value`
-  against the teacher's kept sets as partners. Range F1 has diminishing returns per box, so the
+- Stage 2 (`student_tool score-presets`): at each trajectory's teacher budget, every preset's
+  selector output is scored by the teacher's own per-trajectory value,
+  `Objective::independent_value` against the teacher's kept sets as partners. Range F1 has diminishing returns per box, so the
   partners set what one trajectory's coverage is worth; the teacher's kept sets cover boxes about
   as well as the student's outputs do. The target is a softmax over presets of the fraction of the
   best preset's gain each one loses, divided by `tau`, weighted by how much value the choice
@@ -93,5 +93,5 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `pool_selector` | The selector |
 | `student_model` | Model file, both MLPs, water-filling |
 | `student` | `Context` and the inference steps |
-| `apps/student_tool.cpp` | export, fit-simplex, eval |
+| `apps/student_tool.cpp` | export, score-presets, eval |
 | `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |

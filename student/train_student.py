@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Student trainer. Reads a `student_tool export` + `fit-simplex` directory and writes one binary
+Student trainer. Reads a `student_tool export` + `score-presets` directory and writes one binary
 model for the C++ side.
 
 Stage 1: an MLP predicts each trajectory's decreasing log marginal-value curve; water-filling at
 one price turns the curves into budgets. Trained through the water-filling to reproduce the
 teacher's budgets at every training share at once.
 Stage 2: an MLP predicts a distribution over selector presets. Targets come from the teacher's own
-per-trajectory value of each preset's output (fit-simplex): softmax of the fraction of the best
+per-trajectory value of each preset's output (score-presets): softmax of the fraction of the best
 preset's gain each preset loses, divided by tau, weighted by how much value the choice decides.
 """
 
@@ -39,8 +39,8 @@ def load_export(export_dir: Path):
     features = np.fromfile(export_dir / "features.bin", dtype=np.float32).reshape(num_trajs, num_features)
     lengths = np.fromfile(export_dir / "lengths.bin", dtype=np.uint32).astype(np.int64)
     shares = [float(share) for share in meta["train_shares"]]
-    simplex = np.array(json.loads((export_dir / "presets.json").read_text()), dtype=np.float64)
-    return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), lengths, shares, simplex
+    presets = np.array(json.loads((export_dir / "presets.json").read_text()), dtype=np.float64)
+    return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), lengths, shares, presets
 
 
 def standardize(features: np.ndarray):
@@ -238,7 +238,7 @@ def save_model(
     weight_net,
     s2_mean,
     s2_std,
-    log_simplex: np.ndarray,
+    log_presets: np.ndarray,
     fixed_weights: np.ndarray,
 ):
     def write_u32(out_file, val: int) -> None:
@@ -284,10 +284,10 @@ def save_model(
         write_seq(out_file, budget_net.net)
 
         write_u32(out_file, len(s2_mean))
-        write_u32(out_file, len(log_simplex))
+        write_u32(out_file, len(log_presets))
         write_f32(out_file, s2_mean)
         write_f32(out_file, s2_std)
-        write_f32(out_file, log_simplex)
+        write_f32(out_file, log_presets)
         write_seq(out_file, weight_net)
         write_f32(out_file, fixed_weights)
 

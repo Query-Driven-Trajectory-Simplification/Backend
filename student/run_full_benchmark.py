@@ -47,7 +47,7 @@ def run_seed(seed: int, root: Path, pseudo: int | None, config: Path | None) -> 
         once(half_dir / "export.done",
              lambda: run_cpp("export", "--split", f"half{half}", *common, "--out-dir", half_dir))
         once(half_dir / "labels.done",
-             lambda: run_cpp("fit-simplex", "--split", f"half{half}", *common, "--out-dir", half_dir))
+             lambda: run_cpp("score-presets", "--split", f"half{half}", *common, "--out-dir", half_dir))
 
     models = {}
     for half in (0, 1):

@@ -111,7 +111,7 @@ TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
     model.num_presets = 2;
     model.s2_mean.assign(14, 0.0f);
     model.s2_std.assign(14, 1.0f);
-    model.log_simplex = {std::log(0.4f), std::log(1.3f), std::log(2.2f),
+    model.log_presets = {std::log(0.4f), std::log(1.3f), std::log(2.2f),
                          std::log(1.0f), std::log(1.0f), std::log(1.0f)};
     model.s2_layers.push_back({14, 2, false, std::vector<float>(28, 0.01f), {0.0f, 0.0f}, {}, {}});
 

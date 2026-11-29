@@ -171,7 +171,7 @@ StudentModel load_model(const std::filesystem::path &path) {
     model.num_presets = read_pod<std::uint32_t>(in);
     model.s2_mean = read_floats(in, model.s2_in_dim);
     model.s2_std = read_floats(in, model.s2_in_dim);
-    model.log_simplex = read_floats(in, static_cast<std::size_t>(model.num_presets) * 3);
+    model.log_presets = read_floats(in, static_cast<std::size_t>(model.num_presets) * 3);
     model.s2_layers = read_layers(in);
     const auto fixed = read_floats(in, 3);
     std::ranges::copy(fixed, model.fixed_weights.begin());
@@ -320,9 +320,9 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
             const double weight_exp =
                 std::exp(static_cast<double>(activations[preset_idx]) - max_logit);
             exp_sum += weight_exp;
-            log_weights[0] += weight_exp * model.log_simplex[preset_idx * 3 + 0];
-            log_weights[1] += weight_exp * model.log_simplex[preset_idx * 3 + 1];
-            log_weights[2] += weight_exp * model.log_simplex[preset_idx * 3 + 2];
+            log_weights[0] += weight_exp * model.log_presets[preset_idx * 3 + 0];
+            log_weights[1] += weight_exp * model.log_presets[preset_idx * 3 + 1];
+            log_weights[2] += weight_exp * model.log_presets[preset_idx * 3 + 2];
         }
         weights_out[traj_idx] = {std::exp(log_weights[0] / exp_sum),
                                  std::exp(log_weights[1] / exp_sum),

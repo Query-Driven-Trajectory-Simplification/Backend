@@ -2,9 +2,9 @@
 // student is trained on the teacher's labels for one half and applied to the other half as a
 // database of its own, against the teacher run on that half. Train and test databases therefore
 // have the same size and density.
-//   export       features and the frozen teacher's labels at every budget share
-//   fit-simplex  Stage 2 labels: each preset scored by the teacher's own per-trajectory value
-//   eval         held-out J4 of the student, its parts, baselines and the teacher
+//   export         features and the frozen teacher's labels at every budget share
+//   score-presets  Stage 2 labels: each preset scored by the teacher's own per-trajectory value
+//   eval           held-out J4 of the student, its parts, baselines and the teacher
 #include "backend/engine/allocation/budget_allocator.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/simplification.hpp"
@@ -327,8 +327,8 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
 // by the teacher's per-trajectory value: Objective::independent_value against the teacher's kept
 // sets as partners, so range and join are priced where the student operates. Also scored:
 // endpoints only and the teacher's own kept set. Written as doubles, [N x presets] and [N x 2]
-void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &config,
-                     const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
+void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &config,
+                       const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     const auto presets = preset_grid();
     const std::size_t num_presets = presets.size();
     std::filesystem::create_directories(args.out_dir);
@@ -342,7 +342,8 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
     for (double share : config.student.train_shares) {
         const auto kept_path = args.out_dir / std::format("teacher_kept_{:g}.bin", share);
         if (!std::filesystem::exists(kept_path))
-            throw std::runtime_error("fit-simplex needs the teacher export: " + kept_path.string());
+            throw std::runtime_error("score-presets needs the teacher export: " +
+                                     kept_path.string());
         const auto teacher_kept = load_kept_binary(kept_path);
         auto t_start = std::chrono::steady_clock::now();
 
@@ -393,7 +394,7 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
         });
         write_raw(args.out_dir / std::format("preset_scores_{:g}.bin", share), scores);
         write_raw(args.out_dir / std::format("label_base_{:g}.bin", share), base);
-        std::cerr << std::format("fit-simplex share {:g} done in {:.2f}s\n", share,
+        std::cerr << std::format("score-presets share {:g} done in {:.2f}s\n", share,
                                  core::seconds_since(t_start));
     }
 }
@@ -532,12 +533,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         }
 
         std::vector<std::pair<std::string, std::vector<std::size_t>>> budget_sets{{"EQ", equal}};
-        double stage1_ms = 0.0;
-        if (model) {
-            const auto start = std::chrono::steady_clock::now();
+        if (model)
             budget_sets.emplace_back("S1", student::predict_budgets(ctx, *model, total_budget));
-            stage1_ms = core::seconds_since(start) * 1000.0;
-        }
         if (teacher_kept)
             budget_sets.emplace_back("TB", kept_sizes(*teacher_kept));
 
@@ -557,16 +554,17 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                     timed([&] { return student::select_points(db, ctx, budgets, fixed); });
                 report(name + "+SEL_FIXED", share, total_budget, kept, ms);
             }
-            {
+            if (name == "S1") {
+                // The student through its own inference call; its time is all of inference
+                const auto out = student::simplify_database(db, ctx, total_budget, *model);
+                report("STUDENT", share, total_budget, out.kept,
+                       ctx.ms() + out.ml_ms + out.decode_ms);
+            } else {
                 auto [kept, ms] = timed([&] {
                     const auto weights = student::predict_weights(ctx, *model, budgets);
                     return student::select_points(db, ctx, budgets, weights);
                 });
-                // S1 budgets with Stage 2 weights is the student; its time is all of inference
-                if (name == "S1")
-                    report("STUDENT", share, total_budget, kept, ctx.ms() + stage1_ms + ms);
-                else
-                    report(name + "+SEL", share, total_budget, kept, ms);
+                report(name + "+SEL", share, total_budget, kept, ms);
             }
         }
 
@@ -600,7 +598,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
 
 int main(int argc, char **argv) try {
     if (argc < 2) {
-        std::cerr << "usage: student_tool <export|fit-simplex|eval> [options]\n";
+        std::cerr << "usage: student_tool <export|score-presets|eval> [options]\n";
         return 1;
     }
     const auto args = parse_args(argc, argv);
@@ -619,8 +617,8 @@ int main(int argc, char **argv) try {
 
     if (args.cmd == "export")
         run_export(split_data.db, config, split_data, args, seed);
-    else if (args.cmd == "fit-simplex")
-        run_fit_simplex(split_data.db, config, split_data, args, seed);
+    else if (args.cmd == "score-presets")
+        run_score_presets(split_data.db, config, split_data, args, seed);
     else if (args.cmd == "eval")
         run_eval(split_data.db, split_data.pool, config, split_data, args, seed);
     else {

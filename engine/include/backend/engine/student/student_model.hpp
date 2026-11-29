@@ -30,7 +30,7 @@ struct StudentModel {
 
     std::uint32_t s2_in_dim = 0;
     std::uint32_t num_presets = 0;
-    std::vector<float> s2_mean, s2_std, log_simplex; // log_simplex: [num_presets x 3]
+    std::vector<float> s2_mean, s2_std, log_presets; // log_presets: [num_presets x 3]
     std::vector<MlpLayer> s2_layers;
 
     // The preset with the best total label score: the fixed-weight selector baseline
