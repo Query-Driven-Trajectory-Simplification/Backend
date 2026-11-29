@@ -114,16 +114,15 @@ double continuous_budget_for_curve(const double *curve, std::size_t num_anchors,
                       static_cast<double>(traj_len));
 }
 
-// Binary search for the unique dual price eta* where sum_{i in indices} b_i(eta*) == target_budget.
+// Binary search for the price eta* where sum_i b_i(eta*) == target_budget
 double bisect_water_level(std::span<const double> marginal_curves,
-                          std::span<const std::size_t> lengths,
-                          std::span<const std::size_t> indices, double target_budget,
+                          std::span<const std::size_t> lengths, double target_budget,
                           std::span<const float> log_anchors,
                           std::span<const double> anchor_steps) {
     const std::size_t num_anchors = log_anchors.size();
     double low_eta = std::numeric_limits<double>::infinity();
     double high_eta = -std::numeric_limits<double>::infinity();
-    for (std::size_t traj_idx : indices) {
+    for (std::size_t traj_idx = 0; traj_idx < lengths.size(); ++traj_idx) {
         for (std::size_t anchor_idx = 0; anchor_idx < num_anchors; ++anchor_idx) {
             const double val = marginal_curves[traj_idx * num_anchors + anchor_idx];
             if (val < low_eta)
@@ -137,7 +136,7 @@ double bisect_water_level(std::span<const double> marginal_curves,
     for (int iter = 0; iter < 44; ++iter) {
         const double mid_eta = 0.5 * (low_eta + high_eta);
         double budget_sum = 0.0;
-        for (std::size_t traj_idx : indices) {
+        for (std::size_t traj_idx = 0; traj_idx < lengths.size(); ++traj_idx) {
             budget_sum += continuous_budget_for_curve(
                 marginal_curves.data() + traj_idx * num_anchors, num_anchors, lengths[traj_idx],
                 mid_eta, log_anchors, anchor_steps);
@@ -216,12 +215,8 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
     const std::size_t num_anchors = log_anchors.size();
     const auto anchor_steps = anchor_spacings(log_anchors);
 
-    std::vector<std::size_t> all_indices(num_trajs);
-    for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx)
-        all_indices[traj_idx] = traj_idx;
-    const double eta_star =
-        bisect_water_level(marginal_curves, lengths, all_indices, static_cast<double>(total_budget),
-                           log_anchors, anchor_steps);
+    const double eta_star = bisect_water_level(
+        marginal_curves, lengths, static_cast<double>(total_budget), log_anchors, anchor_steps);
 
     std::vector<std::size_t> budgets(num_trajs);
     std::size_t current_sum = 0;

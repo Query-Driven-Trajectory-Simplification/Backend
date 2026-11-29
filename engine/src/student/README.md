@@ -15,7 +15,8 @@ per-trajectory choice of points.
    the same curves.
 2. **Points (Stage 2 + selector).** A selector (`submodular_solver.cpp`) inserts points greedily
    on a candidate pool by `w_geo * shape + w_wa * where-at + w_rng * range`, then polishes knots.
-   An MLP picks the weights per trajectory as a mixture of presets.
+   An MLP picks the weights per trajectory as a mixture of presets. Picking a single preset, or
+   adding RDP and SED as choices next to the presets, scored lower on the pseudo split.
 
 ## Labels
 
@@ -37,9 +38,14 @@ density, which matters because kNN with fixed k and the database features depend
 Knobs:
 - presets: a factor-4 log grid of `w_geo` and `w_rng` with `w_wa = 1`, fixed in advance;
 - the fixed-weight baseline: the preset with the highest total label score, chosen from labels;
+- `student.rb_passes` (2): the selector's knot-polish passes; its where-at probes per trajectory
+  follow `where_at.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
+  nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
 - `tau`: 0.003, selected on pseudo split 1001 (the real query pool never read) from
   {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
-- Stage 1 training settings: as set during development on pseudo split 1001.
+- Stage 1 training settings, the 11 features, the pool and sampler constants and the selector's
+  shape mix (`150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`): set during development on pseudo split
+  1001. The shape mix matters: replacing it with the teacher's shape term cost about 0.04 J4.
 
 ## Evaluation rows (`student_tool eval`)
 
@@ -68,7 +74,8 @@ cd student
 .venv/bin/python run_full_benchmark.py --root ../results/<bench_dir> --taus <tau>
 ```
 
-Use a fresh `--root` after code changes: finished steps are skipped by marker files.
+Use a fresh `--root` after code changes: finished steps are skipped by marker files. `--config`
+points every step at another config.
 
 ## Files
 

@@ -318,12 +318,14 @@ TEST(Config, ReadsAndValidatesStudentSection) {
     const auto def =
         pipeline::load_config(write_config("student_def.json", R"({"data_path": "d"})"));
     EXPECT_EQ(def.student.rb_passes, 2);
+    EXPECT_EQ(pipeline::student_selector_shape(def).probes, 128u);
     EXPECT_EQ(def.student.train_shares, (std::vector<double>{0.0025, 0.01, 0.02}));
 
     const auto ok = pipeline::load_config(write_config(
-        "student_ok.json",
-        R"({"data_path": "d", "student": {"rb_passes": 1, "train_shares": [0.01, 0.02]}})"));
+        "student_ok.json", R"({"data_path": "d", "where_at": {"probes_per_trajectory": 32},
+            "student": {"rb_passes": 1, "train_shares": [0.01, 0.02]}})"));
     EXPECT_EQ(ok.student.rb_passes, 1);
+    EXPECT_EQ(pipeline::student_selector_shape(ok).probes, 32u);
     EXPECT_EQ(ok.student.train_shares, (std::vector<double>{0.01, 0.02}));
 
     for (const char *bad : {R"({"rb_passes": -1})", R"({"train_shares": []})",

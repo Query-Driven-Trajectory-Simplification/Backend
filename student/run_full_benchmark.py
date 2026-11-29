@@ -35,9 +35,10 @@ def once(marker: Path, step) -> None:
     marker.touch()
 
 
-def run_seed(seed: int, root: Path, taus: list[float], pseudo: int | None) -> None:
+def run_seed(seed: int, root: Path, taus: list[float], pseudo: int | None, config: Path | None) -> None:
     seed_dir = root / ((f"p{pseudo}_" if pseudo else "") + f"seed_{seed}")
     common = ["--seed", seed] + (["--pseudo-split", pseudo] if pseudo else [])
+    common += ["--config", config] if config else []
     print(f"\n=== seed {seed}{f' pseudo {pseudo}' if pseudo else ''} -> {seed_dir}", flush=True)
 
     for half in (0, 1):
@@ -69,11 +70,13 @@ def main() -> None:
     parser.add_argument("--seeds", type=str, default="7,99,123,2024,777")
     parser.add_argument("--taus", type=str, required=True)
     parser.add_argument("--pseudo-split", type=int, default=None)
+    parser.add_argument("--config", type=Path, default=None, help="default: engine/configs/geolife.json")
     args = parser.parse_args()
 
     taus = [float(value) for value in args.taus.split(",")]
+    config = args.config.resolve() if args.config else None
     for seed in [int(value) for value in args.seeds.split(",")]:
-        run_seed(seed, args.root.resolve(), taus, args.pseudo_split)
+        run_seed(seed, args.root.resolve(), taus, args.pseudo_split, config)
 
 
 if __name__ == "__main__":

@@ -17,11 +17,12 @@ struct SubmodularWeights {
     int rb_passes = 2;  // knot-polish passes
 };
 
-// The test workloads' where-at shape (config.where_at, config.where_at_scoring)
+// The test workloads' where-at shape and probe count (config.where_at, config.where_at_scoring)
 struct SelectorShape {
     double min_tolerance_m = 25.0;
     double max_tolerance_m = 200.0;
     double max_gap_seconds = 60.0;
+    std::size_t probes = 128;
 };
 
 // Greedy insertion on the candidate pool, then alternating knot polishing. Not submodular in

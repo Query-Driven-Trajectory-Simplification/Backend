@@ -26,7 +26,7 @@ struct Probe {
 };
 
 std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
-                                std::size_t count = 64) {
+                                std::size_t count) {
     const std::size_t traj_len = traj.size();
     if (traj_len < 2)
         return {};
@@ -252,7 +252,7 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
         arc_pool[pool_pos] = full_arc[pool[pool_pos]];
     const double inv_total_arc = 1.0 / std::max(1.0, arc_pool.back());
 
-    const auto probes = build_probes(traj, shape.max_gap_seconds, 64);
+    const auto probes = build_probes(traj, shape.max_gap_seconds, shape.probes);
     const double inv_probes = probes.empty() ? 0.0 : 1.0 / static_cast<double>(probes.size());
     std::vector<std::size_t> probe_start(pool_size, probes.size());
     {
