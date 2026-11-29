@@ -163,7 +163,8 @@ void parse_student_config(Config &config, const json &section) {
         throw std::invalid_argument("config: student.train_shares must not be empty");
     for (const double share : s.train_shares) {
         if (!std::isfinite(share) || share <= 0.0 || share > 1.0)
-            throw std::invalid_argument("config: student.train_shares must be finite and in (0, 1]");
+            throw std::invalid_argument(
+                "config: student.train_shares must be finite and in (0, 1]");
     }
 }
 

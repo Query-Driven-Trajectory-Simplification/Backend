@@ -35,8 +35,7 @@ std::vector<std::size_t> predict_budgets(const Context &ctx, const StudentModel 
 
 // Stage 2: per-trajectory selector weights at the given budgets
 std::vector<SubmodularWeights> predict_weights(const Context &ctx, const StudentModel &model,
-                                               std::span<const std::size_t> budgets,
-                                               int rb_passes);
+                                               std::span<const std::size_t> budgets, int rb_passes);
 
 // The selector on each trajectory's pool, one weight set per trajectory or one for all
 core::KeptSets select_points(const core::TrajectoryDb &db, const Context &ctx,

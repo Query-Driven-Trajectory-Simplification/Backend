@@ -74,8 +74,8 @@ void run(const Config &config) {
     std::optional<student::Context> student_context;
     if (config.student.enabled) {
         student_model = student::load_model(config.student.model_path);
-        student_context = student::build_context(database, config.range,
-                                                 student_selector_shape(config));
+        student_context =
+            student::build_context(database, config.range, student_selector_shape(config));
     }
     // The self-kNN reference comes from the teacher's cache; without the teacher J4-self is NaN
     std::optional<query::KnnWorkload> self_knn;

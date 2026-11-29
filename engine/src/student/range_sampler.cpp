@@ -12,12 +12,12 @@ namespace student {
 namespace {
 
 inline std::uint64_t pack_grid_3d(std::int32_t gx, std::int32_t gy, std::int32_t gt) {
-    const std::uint64_t ux = static_cast<std::uint64_t>(static_cast<std::int64_t>(gx) + (1 << 20)) &
-                             ((1ULL << 21) - 1);
-    const std::uint64_t uy = static_cast<std::uint64_t>(static_cast<std::int64_t>(gy) + (1 << 20)) &
-                             ((1ULL << 21) - 1);
-    const std::uint64_t ut = static_cast<std::uint64_t>(static_cast<std::int64_t>(gt) + (1 << 20)) &
-                             ((1ULL << 21) - 1);
+    const std::uint64_t ux =
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(gx) + (1 << 20)) & ((1ULL << 21) - 1);
+    const std::uint64_t uy =
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(gy) + (1 << 20)) & ((1ULL << 21) - 1);
+    const std::uint64_t ut =
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(gt) + (1 << 20)) & ((1ULL << 21) - 1);
     return (ux << 42) | (uy << 21) | ut;
 }
 
@@ -42,7 +42,8 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db,
 
     // Grid cells as large as a box, so a box overlaps at most 2 cells per axis
     const double inv_cell = 1.0 / shape.box_size_m;
-    const double inv_time = 1.0 / static_cast<double>(std::max<std::int64_t>(1, shape.window_seconds));
+    const double inv_time =
+        1.0 / static_cast<double>(std::max<std::int64_t>(1, shape.window_seconds));
     const double half_size = shape.box_size_m / 2;
     const std::int64_t before = shape.window_seconds / 2;
     const std::int64_t after = shape.window_seconds - before;

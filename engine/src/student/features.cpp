@@ -130,17 +130,9 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
     table.num_trajs = num_trajs;
 
     table.feature_names = {
-        "log_n",
-        "log_arc",
-        "log_cells_1km",
-        "log_rdp_err_2",
-        "log_rdp_err_8",
-        "log_sed_err_8",
-        "log_sig5_cnt_200",
-        "log_sig5_d1",
-        "log_rng_uncov",
-        "log_rng_boxes",
-        "rng_ep_frac",
+        "log_n",         "log_arc",       "log_cells_1km",    "log_rdp_err_2",
+        "log_rdp_err_8", "log_sed_err_8", "log_sig5_cnt_200", "log_sig5_d1",
+        "log_rng_uncov", "log_rng_boxes", "rng_ep_frac",
     };
 
     const std::size_t num_features = table.feature_names.size();
@@ -225,8 +217,8 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
                         const auto &sig_j = signatures[other_idx];
                         double sig_dist = 0.0;
                         for (std::size_t m = 0; m < 5; ++m)
-                            sig_dist = std::max(
-                                sig_dist, std::hypot(sig_i.x[m] - sig_j.x[m], sig_i.y[m] - sig_j.y[m]));
+                            sig_dist = std::max(sig_dist, std::hypot(sig_i.x[m] - sig_j.x[m],
+                                                                     sig_i.y[m] - sig_j.y[m]));
                         if (count_near && sig_dist <= 200.0)
                             ++near_neighbor_count;
                         if (sig_dist < nearest_sig_dist)

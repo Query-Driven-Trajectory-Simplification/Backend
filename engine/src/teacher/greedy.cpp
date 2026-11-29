@@ -28,19 +28,27 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
 
     const double range_scale = objective.scale(Objective::Range);
     std::vector<std::uint32_t> count(n, 0);
+    m_box_run_offsets.push_back(0);
     for (const auto &[b, weight] : objective.boxes(i)) {
         const auto &box = workloads.range.queries[b].box;
-        std::vector<std::uint32_t> inside;
         // t is sorted, so only the box's time window is scanned
+        bool in_run = false;
         for (auto k = static_cast<std::size_t>(std::ranges::lower_bound(trajectory.t, box.t_min) -
                                                trajectory.t.begin());
-             k < n && trajectory.t[k] <= box.t_max; ++k)
-            if (trajectory.x[k] >= box.x_min && trajectory.x[k] <= box.x_max &&
-                trajectory.y[k] >= box.y_min && trajectory.y[k] <= box.y_max) {
-                inside.push_back(static_cast<std::uint32_t>(k));
+             k < n && trajectory.t[k] <= box.t_max; ++k) {
+            const bool inside = trajectory.x[k] >= box.x_min && trajectory.x[k] <= box.x_max &&
+                                trajectory.y[k] >= box.y_min && trajectory.y[k] <= box.y_max;
+            if (inside) {
+                if (in_run)
+                    m_box_runs.back().last = static_cast<std::uint32_t>(k + 1);
+                else
+                    m_box_runs.push_back(
+                        {static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(k + 1)});
                 ++count[k];
             }
-        m_box_points.push_back(std::move(inside));
+            in_run = inside;
+        }
+        m_box_run_offsets.push_back(static_cast<std::uint32_t>(m_box_runs.size()));
         m_box_weight.push_back(range_scale * weight);
     }
     m_offsets.assign(n + 1, 0);
@@ -48,9 +56,9 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
         m_offsets[k + 1] = m_offsets[k] + count[k];
     m_point_boxes.resize(m_offsets[n]);
     std::vector<std::uint64_t> at(m_offsets.begin(), m_offsets.end() - 1);
-    for (std::size_t b = 0; b < m_box_points.size(); ++b)
-        for (const auto k : m_box_points[b])
-            m_point_boxes[at[k]++] = static_cast<std::uint32_t>(b);
+    for (std::size_t b = 0; b < box_count(); ++b)
+        for_each_point(
+            b, [&](std::size_t k) { m_point_boxes[at[k]++] = static_cast<std::uint32_t>(b); });
 
     const auto probes = objective.probes(i);
     std::vector<std::uint32_t> order(probes.begin(), probes.end());
@@ -161,11 +169,10 @@ std::vector<std::size_t> Greedy::sequence(std::size_t limit,
     const double far = m_max_tolerance * m_max_tolerance * (1.0 + 1e-12);
     const double near = m_min_tolerance * m_min_tolerance * (1.0 - 1e-12);
 
-    std::vector<char> kept(n, 0), covered(m_box_points.size(), 0);
+    std::vector<char> kept(n, 0), covered(box_count(), 0);
     std::vector<double> range_gain(n, 0.0), where_at_gain(n, 0.0);
-    for (std::size_t box = 0; box < m_box_points.size(); ++box)
-        for (const auto k : m_box_points[box])
-            range_gain[k] += m_box_weight[box];
+    for (std::size_t box = 0; box < box_count(); ++box)
+        for_each_point(box, [&](std::size_t k) { range_gain[k] += m_box_weight[box]; });
     std::set<std::size_t> order;
     std::vector<std::size_t> sequence;
     std::size_t count = 0;
@@ -181,8 +188,7 @@ std::vector<std::size_t> Greedy::sequence(std::size_t limit,
             if (covered[box])
                 continue;
             covered[box] = 1;
-            for (const auto k : m_box_points[box])
-                range_gain[k] -= m_box_weight[box];
+            for_each_point(box, [&](std::size_t k) { range_gain[k] -= m_box_weight[box]; });
         }
     };
     std::vector<double> current_scores(m_probe_t.size());
@@ -274,11 +280,10 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
         return {max_m, std::sqrt(std::max(0.0, rms_num / total_len)), arc_num / total_len};
     };
 
-    std::vector<char> kept(n, 0), covered(m_box_points.size(), 0);
+    std::vector<char> kept(n, 0), covered(box_count(), 0);
     std::vector<double> range_gain(n, 0.0), where_at_gain(n, 0.0);
-    for (std::size_t box = 0; box < m_box_points.size(); ++box)
-        for (const auto k : m_box_points[box])
-            range_gain[k] += m_box_weight[box];
+    for (std::size_t box = 0; box < box_count(); ++box)
+        for_each_point(box, [&](std::size_t k) { range_gain[k] += m_box_weight[box]; });
     std::vector<std::size_t> seq;
     seq.reserve(budget);
     std::size_t count = 0;
@@ -293,8 +298,7 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
             if (covered[box])
                 continue;
             covered[box] = 1;
-            for (const auto k : m_box_points[box])
-                range_gain[k] -= m_box_weight[box];
+            for_each_point(box, [&](std::size_t k) { range_gain[k] -= m_box_weight[box]; });
         }
     };
     std::vector<double> current_scores(m_probe_t.size());
@@ -449,8 +453,8 @@ struct Greedy::LocalContext {
           near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)),
           shape_far(g.m_max_shape * g.m_max_shape * (1.0 + 1e-12)),
           shape_near(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)), is_kept(n, 0),
-          arc(g.build_arc(segments)), box_hits(g.m_box_points.size(), 0),
-          live_box_weight(g.m_box_points.size(), 0.0), seg_err(segs, 0.0), seg_rms(segs, 0.0),
+          arc(g.build_arc(segments)), box_hits(g.box_count(), 0),
+          live_box_weight(g.box_count(), 0.0), seg_err(segs, 0.0), seg_rms(segs, 0.0),
           seg_arc_shape(segs, 0.0), seg_wa_score(segs, 0.0), worst_pt(segs, n), seg_order(segs),
           rms_order(segs) {
         for (const auto idx : kept)
@@ -459,7 +463,7 @@ struct Greedy::LocalContext {
         for (const auto idx : kept)
             for (auto e = g.m_offsets[idx]; e < g.m_offsets[idx + 1]; ++e)
                 ++box_hits[g.m_point_boxes[e]];
-        for (std::size_t box = 0; box < g.m_box_points.size(); ++box)
+        for (std::size_t box = 0; box < g.box_count(); ++box)
             live_box_weight[box] =
                 range_weights.empty() ? g.m_box_weight[box] : range_scale * range_weights[box];
         for (std::size_t r = 0; r < segs; ++r) {

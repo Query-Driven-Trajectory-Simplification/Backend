@@ -201,9 +201,9 @@ SplitData load_split(const pipeline::Config &config, const CliArgs &args, std::u
     for (std::size_t i = perm.size(); i > 1; --i)
         std::swap(perm[i - 1], perm[static_cast<std::size_t>(rng() % i)]);
     const auto midpoint = static_cast<std::ptrdiff_t>(perm.size() / 2);
-    std::vector<std::size_t> indices = (args.split == "half0")
-                                           ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
-                                           : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
+    std::vector<std::size_t> indices =
+        (args.split == "half0") ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
+                                : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
     std::ranges::sort(indices);
     return {core::subset(base_db, indices), std::move(base_pool),
             cache_dir / std::format("half_{}", args.split == "half1" ? 1 : 0), std::move(label)};
@@ -236,8 +236,8 @@ teacher::TeacherWorkloads load_teacher_workloads(const core::TrajectoryDb &db,
                                                  const pipeline::Config &config,
                                                  const SplitData &split_data, std::uint64_t seed) {
     std::filesystem::create_directories(split_data.cache_dir);
-    auto workloads = teacher::load_or_build_workloads(
-        db, pipeline::teacher_workload_config(config), seed, split_data.cache_dir);
+    auto workloads = teacher::load_or_build_workloads(db, pipeline::teacher_workload_config(config),
+                                                      seed, split_data.cache_dir);
     if (config.teacher.term_weights[teacher::Objective::Margin] > 0)
         teacher::add_ranked_neighbours(db, workloads, teacher::kMarginOutside, seed,
                                        split_data.cache_dir);
@@ -347,9 +347,9 @@ void run_fit_simplex(const core::TrajectoryDb &db, const pipeline::Config &confi
         const auto teacher_kept = load_kept_binary(kept_path);
         auto t_start = std::chrono::steady_clock::now();
 
-        const auto equal = allocation::create_trajectory_budgets(
-            db, allocation::AllocatorType::SizeProportional, allocation::total_budget(db, share),
-            0.0);
+        const auto equal =
+            allocation::create_trajectory_budgets(db, allocation::AllocatorType::SizeProportional,
+                                                  allocation::total_budget(db, share), 0.0);
         const teacher::PreparedTrajectories partners(db, rdp_at(db, equal));
         const auto partner_views = partners.views();
         const teacher::RangeState range(objective, partner_views);
@@ -435,13 +435,12 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     std::vector<query::JoinWorkload> unseen_joins;
     std::vector<double> unseen_floors;
     for (double eps : {75.0, 125.0, 175.0}) {
-        unseen_joins.push_back(query::generate_join_queries(
-            db, pool,
-            {.query_count = config.join.query_count,
-             .eps_m = eps,
-             .mode = query::JoinMode::HeldOut,
-             .frechet = config.join.frechet},
-            seed));
+        unseen_joins.push_back(query::generate_join_queries(db, pool,
+                                                            {.query_count = config.join.query_count,
+                                                             .eps_m = eps,
+                                                             .mode = query::JoinMode::HeldOut,
+                                                             .frechet = config.join.frechet},
+                                                            seed));
         unseen_floors.push_back(evaluator::evaluate_join(floor_db, unseen_joins.back()).f1);
     }
 
@@ -503,7 +502,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     std::size_t pool_points = 0;
     for (const auto &p : ctx.pools)
         pool_points += p.size();
-    const double pool_frac = static_cast<double>(pool_points) / static_cast<double>(db.num_points());
+    const double pool_frac =
+        static_cast<double>(pool_points) / static_cast<double>(db.num_points());
 
     for (double share : config.budget_shares) {
         const std::size_t total_budget = allocation::total_budget(db, share);
@@ -627,9 +627,10 @@ int main(int argc, char **argv) try {
     config.clustering.enabled = false;
 
     const auto split_data = load_split(config, args, seed);
-    std::cerr << std::format("[student_tool {}] split={} seed={} DB={} trajs ({} pts), Q={} trajs\n",
-                             args.cmd, split_data.label, seed, split_data.db.size(),
-                             split_data.db.num_points(), split_data.pool.size());
+    std::cerr << std::format(
+        "[student_tool {}] split={} seed={} DB={} trajs ({} pts), Q={} trajs\n", args.cmd,
+        split_data.label, seed, split_data.db.size(), split_data.db.num_points(),
+        split_data.pool.size());
 
     if (args.cmd == "export")
         run_export(split_data.db, config, split_data, args, seed);

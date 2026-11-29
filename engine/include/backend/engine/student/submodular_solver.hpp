@@ -26,11 +26,9 @@ struct SelectorShape {
 
 // Greedy insertion on the candidate pool, then alternating knot polishing. Not submodular in
 // general (the max-deviation terms are not), so no approximation guarantee applies
-std::vector<std::size_t>
-submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                            std::size_t budget, const SubmodularWeights &weights,
-                            const SelectorShape &shape,
-                            std::span<const SampledRangeBox> uncov_boxes = {},
-                            double uncov_frac = 1.0);
+std::vector<std::size_t> submodular_simplify_on_pool(
+    const core::TrajectoryView &traj, std::span<const std::size_t> pool, std::size_t budget,
+    const SubmodularWeights &weights, const SelectorShape &shape,
+    std::span<const SampledRangeBox> uncov_boxes = {}, double uncov_frac = 1.0);
 
 } // namespace student

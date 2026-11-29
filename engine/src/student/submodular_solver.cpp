@@ -57,8 +57,8 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
             const double probe_t =
                 start_t + ((static_cast<double>(probe_idx) + 0.5) / static_cast<double>(count)) *
                               (end_t - start_t);
-            auto it = std::lower_bound(traj.t.begin(), traj.t.end(),
-                                       static_cast<std::int64_t>(probe_t));
+            auto it =
+                std::lower_bound(traj.t.begin(), traj.t.end(), static_cast<std::int64_t>(probe_t));
             std::size_t pt_idx = static_cast<std::size_t>(it - traj.t.begin());
             if (pt_idx == 0)
                 pt_idx = 1;
@@ -66,9 +66,9 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
                 pt_idx = traj_len - 1;
             const double dt = static_cast<double>(traj.t[pt_idx] - traj.t[pt_idx - 1]);
             const double frac =
-                dt > 0.0 ? std::clamp((probe_t - static_cast<double>(traj.t[pt_idx - 1])) / dt,
-                                      0.0, 1.0)
-                         : 0.0;
+                dt > 0.0
+                    ? std::clamp((probe_t - static_cast<double>(traj.t[pt_idx - 1])) / dt, 0.0, 1.0)
+                    : 0.0;
             probes.push_back({probe_t,
                               traj.x[pt_idx - 1] + frac * (traj.x[pt_idx] - traj.x[pt_idx - 1]),
                               traj.y[pt_idx - 1] + frac * (traj.y[pt_idx] - traj.y[pt_idx - 1])});
@@ -79,8 +79,8 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
     for (std::size_t probe_idx = 0; probe_idx < count; ++probe_idx) {
         const double target_duration =
             ((static_cast<double>(probe_idx) + 0.5) / static_cast<double>(count)) * total_duration;
-        auto it =
-            std::lower_bound(cumulative_duration.begin(), cumulative_duration.end(), target_duration);
+        auto it = std::lower_bound(cumulative_duration.begin(), cumulative_duration.end(),
+                                   target_duration);
         std::size_t seg_pos = static_cast<std::size_t>(it - cumulative_duration.begin());
         if (seg_pos >= segment_indices.size())
             seg_pos = segment_indices.size() - 1;
@@ -90,8 +90,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
         const double frac =
             dt > 0.0 ? std::clamp((target_duration - prev_duration) / dt, 0.0, 1.0) : 0.0;
         const double probe_t = static_cast<double>(traj.t[pt_idx]) + frac * dt;
-        probes.push_back({probe_t,
-                          traj.x[pt_idx] + frac * (traj.x[pt_idx + 1] - traj.x[pt_idx]),
+        probes.push_back({probe_t, traj.x[pt_idx] + frac * (traj.x[pt_idx + 1] - traj.x[pt_idx]),
                           traj.y[pt_idx] + frac * (traj.y[pt_idx + 1] - traj.y[pt_idx])});
     }
     return probes;
@@ -388,24 +387,22 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
                 const std::size_t cand_pos = candidates[cand_idx];
                 if (cand_pos <= start_pos || cand_pos >= end_pos)
                     continue;
-                const auto left_scores =
-                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, start_pos, cand_pos);
-                const auto right_scores =
-                    eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, cand_pos, end_pos);
+                const auto left_scores = eval_segment_scores(
+                    traj, pool, arc_pool, probes, probe_start, shape, start_pos, cand_pos);
+                const auto right_scores = eval_segment_scores(
+                    traj, pool, arc_pool, probes, probe_start, shape, cand_pos, end_pos);
 
                 // Deviation of the inserted point itself, so the gain does not vanish on S-curves
                 const std::size_t pt_idx = pool[cand_pos];
                 const double perp_dist = std::sqrt(selection::distance::squared_segment_distance(
                     traj.x[pt_idx], traj.y[pt_idx], ax, ay, bx, by));
                 const double l1_drop =
-                    std::max(0.0,
-                             base_scores.ped_l1_sum -
-                                 (left_scores.ped_l1_sum + right_scores.ped_l1_sum)) *
+                    std::max(0.0, base_scores.ped_l1_sum -
+                                      (left_scores.ped_l1_sum + right_scores.ped_l1_sum)) *
                     inv_total_arc;
-                const double arc_gain =
-                    (left_scores.shape_arc_sum + right_scores.shape_arc_sum -
-                     base_scores.shape_arc_sum) *
-                    inv_total_arc;
+                const double arc_gain = (left_scores.shape_arc_sum + right_scores.shape_arc_sum -
+                                         base_scores.shape_arc_sum) *
+                                        inv_total_arc;
                 const double new_seg_max = std::max(left_scores.max_dev, right_scores.max_dev);
                 double global_max_drop = 0.0;
                 if (is_worst_seg) {
@@ -437,11 +434,11 @@ submodular_simplify_on_pool(const core::TrajectoryView &traj, std::span<const st
         kept_positions.insert(kept_positions.begin() + static_cast<std::ptrdiff_t>(best_seg + 1),
                               best_pos);
         add_cover(best_pos);
-        segment_scores[best_seg] =
-            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, start_pos, best_pos);
-        segment_scores.insert(
-            segment_scores.begin() + static_cast<std::ptrdiff_t>(best_seg + 1),
-            eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape, best_pos, end_pos));
+        segment_scores[best_seg] = eval_segment_scores(traj, pool, arc_pool, probes, probe_start,
+                                                       shape, start_pos, best_pos);
+        segment_scores.insert(segment_scores.begin() + static_cast<std::ptrdiff_t>(best_seg + 1),
+                              eval_segment_scores(traj, pool, arc_pool, probes, probe_start, shape,
+                                                  best_pos, end_pos));
     }
 
     // Knot polishing, odd knots then even knots. Its shape score differs from the greedy gain

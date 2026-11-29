@@ -133,8 +133,8 @@ std::vector<std::size_t> snap_to_pool(const core::TrajectoryView &traj,
     out.reserve(kept.size());
     for (std::size_t k = 1; k + 1 < kept.size(); ++k) {
         const std::size_t target = kept[k];
-        const auto at = static_cast<std::size_t>(std::ranges::lower_bound(pool, target) -
-                                                 pool.begin());
+        const auto at =
+            static_cast<std::size_t>(std::ranges::lower_bound(pool, target) - pool.begin());
         std::size_t right = at;
         while (right < pool.size() && used[right])
             ++right;
@@ -142,7 +142,8 @@ std::vector<std::size_t> snap_to_pool(const core::TrajectoryView &traj,
         while (left > 0 && used[left - 1])
             --left;
         auto dist = [&](std::size_t pos) {
-            return std::hypot(traj.x[pool[pos]] - traj.x[target], traj.y[pool[pos]] - traj.y[target]);
+            return std::hypot(traj.x[pool[pos]] - traj.x[target],
+                              traj.y[pool[pos]] - traj.y[target]);
         };
         std::size_t pick = pool.size();
         if (left > 0 && right < pool.size())

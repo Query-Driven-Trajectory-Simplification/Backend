@@ -15,7 +15,7 @@ namespace student {
 namespace {
 
 constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
-constexpr std::uint32_t kModelVersion = 2U; // 2: fixed_weights
+constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
 
 template <typename T> T read_pod(std::istream &in) {
     T value{};
@@ -75,9 +75,9 @@ void run_mlp(std::span<const MlpLayer> layers, std::span<const float> input,
             variance /= static_cast<double>(layer.out_dim);
             const double inv_std = 1.0 / std::sqrt(variance + 1e-5);
             for (std::uint32_t out_idx = 0; out_idx < layer.out_dim; ++out_idx) {
-                const double normed = (next_activations[out_idx] - mean) * inv_std *
-                                          layer.ln_gamma[out_idx] +
-                                      layer.ln_beta[out_idx];
+                const double normed =
+                    (next_activations[out_idx] - mean) * inv_std * layer.ln_gamma[out_idx] +
+                    layer.ln_beta[out_idx];
                 next_activations[out_idx] =
                     static_cast<float>(normed / (1.0 + std::exp(-normed))); // SiLU
             }
@@ -94,7 +94,8 @@ std::vector<double> anchor_spacings(std::span<const float> log_anchors) {
     return anchor_steps;
 }
 
-// Continuous budget b_i(eta) obtained by inverting piecewise-linear log-marginal curve at level eta.
+// Continuous budget b_i(eta) obtained by inverting piecewise-linear log-marginal curve at level
+// eta.
 double continuous_budget_for_curve(const double *curve, std::size_t num_anchors,
                                    std::size_t traj_len, double eta,
                                    std::span<const float> log_anchors,
@@ -190,7 +191,8 @@ std::vector<double> predict_marginal_curves(const StudentModel &model,
         std::vector<float> input(num_features), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)
-            input[feat_idx] = (feature_row[feat_idx] - model.s1_mean[feat_idx]) / model.s1_std[feat_idx];
+            input[feat_idx] =
+                (feature_row[feat_idx] - model.s1_mean[feat_idx]) / model.s1_std[feat_idx];
         run_mlp(model.s1_layers, input, activations, scratch);
 
         // Softplus drops keep the curve strictly decreasing, as in training
@@ -199,8 +201,7 @@ std::vector<double> predict_marginal_curves(const StudentModel &model,
         curve_out[0] = current_val;
         for (std::size_t anchor_idx = 1; anchor_idx < num_anchors; ++anchor_idx) {
             const double raw_step = static_cast<double>(activations[anchor_idx]);
-            current_val -=
-                ((raw_step > 20.0 ? raw_step : std::log1p(std::exp(raw_step))) + 1e-2);
+            current_val -= ((raw_step > 20.0 ? raw_step : std::log1p(std::exp(raw_step))) + 1e-2);
             curve_out[anchor_idx] = current_val;
         }
     });
@@ -218,9 +219,9 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
     std::vector<std::size_t> all_indices(num_trajs);
     for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx)
         all_indices[traj_idx] = traj_idx;
-    const double eta_star = bisect_water_level(marginal_curves, lengths, all_indices,
-                                               static_cast<double>(total_budget), log_anchors,
-                                               anchor_steps);
+    const double eta_star =
+        bisect_water_level(marginal_curves, lengths, all_indices, static_cast<double>(total_budget),
+                           log_anchors, anchor_steps);
 
     std::vector<std::size_t> budgets(num_trajs);
     std::size_t current_sum = 0;
@@ -236,8 +237,8 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
 
     auto eval_marginal_at = [&](std::size_t traj_idx, std::size_t budget_val) {
         const double log_budget = std::log(std::max(2.0, static_cast<double>(budget_val)));
-        auto it =
-            std::upper_bound(log_anchors.begin(), log_anchors.end(), static_cast<float>(log_budget));
+        auto it = std::upper_bound(log_anchors.begin(), log_anchors.end(),
+                                   static_cast<float>(log_budget));
         std::size_t anchor_idx = (it == log_anchors.begin())
                                      ? 0
                                      : static_cast<std::size_t>(it - log_anchors.begin() - 1);
@@ -255,12 +256,14 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
         candidates.clear();
         for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx)
             if (budgets[traj_idx] < lengths[traj_idx])
-                candidates.emplace_back(eval_marginal_at(traj_idx, budgets[traj_idx] + 1), traj_idx);
+                candidates.emplace_back(eval_marginal_at(traj_idx, budgets[traj_idx] + 1),
+                                        traj_idx);
         const std::size_t num_add = std::min(total_budget - current_sum, candidates.size());
         if (num_add == 0)
             break;
         std::nth_element(candidates.begin(),
-                         candidates.begin() + static_cast<std::ptrdiff_t>(num_add), candidates.end(),
+                         candidates.begin() + static_cast<std::ptrdiff_t>(num_add),
+                         candidates.end(),
                          [](const auto &lhs, const auto &rhs) { return lhs.first > rhs.first; });
         for (std::size_t k = 0; k < num_add; ++k)
             budgets[candidates[k].second] += 1;

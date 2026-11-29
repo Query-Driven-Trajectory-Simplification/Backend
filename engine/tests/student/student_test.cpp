@@ -15,8 +15,7 @@
 namespace {
 
 query::RangeConfig range_shape() {
-    return {.box_size_m = 1000.0, .window_seconds = 604800, .min_results = 5,
-            .full_accept_at = 20};
+    return {.box_size_m = 1000.0, .window_seconds = 604800, .min_results = 5, .full_accept_at = 20};
 }
 
 core::TrajectoryDb make_synthetic_db() {
@@ -87,8 +86,8 @@ TEST(StudentTest, SubmodularSolverPreservesExactBudget) {
     for (std::size_t i = 0; i < db.size(); ++i) {
         const auto traj = db.trajectory(i);
         const auto pool = student::build_candidate_pool(traj, pool_cfg);
-        for (std::size_t budget : {std::size_t{2}, std::size_t{3}, std::size_t{8}, traj.size() / 2,
-                                   traj.size()}) {
+        for (std::size_t budget :
+             {std::size_t{2}, std::size_t{3}, std::size_t{8}, traj.size() / 2, traj.size()}) {
             const auto kept = student::submodular_simplify_on_pool(
                 traj, pool, budget, {0.4, 1.3, 2.2, 2}, student::SelectorShape{},
                 range_idx.uncov_boxes[i]);
