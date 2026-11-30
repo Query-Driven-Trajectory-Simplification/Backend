@@ -8,7 +8,7 @@ about a second where the teacher takes minutes.
 It splits the problem the way the teacher's ablation splits its gain: allocation first, then the
 per-trajectory choice of points.
 
-1. **Budgets (Stage 1).** An MLP maps 11 features to a decreasing log marginal-value curve per
+1. **Budgets (Stage 1).** An MLP maps 15 features to a decreasing log marginal-value curve per
    trajectory. Water-filling at one price gives budgets with the exact total. Training runs
    through the water-filling (bisection, then an implicit-function step for the gradient) so the
    curves reproduce the teacher's budgets at every training share at once; other shares come from
@@ -47,7 +47,7 @@ Knobs:
   nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
 - `tau`: 0.003 (`TAU` in `train_student.py`), selected on pseudo split 1001 (the real query pool
   never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
-- Stage 1 training settings, the 11 features, the pool and sampler constants and the selector's
+- Stage 1 training settings, the 15 features, the pool and sampler constants and the selector's
   shape mix (the `k*` constants in `pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
   for insertion and `0.4 / 0.35 / 0.35 / 0.25` for the polish): set during development on pseudo
   split 1001. The shape mix matters: replacing it with the teacher's shape term cost about 0.04 J4.
@@ -88,7 +88,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | File | Contents |
 |---|---|
 | `range_sampler` | Sampled range boxes and per-trajectory uncovered lists |
-| `features` | The 11 features |
+| `features` | The 15 features |
 | `candidate_pool` | The pool the selector chooses from |
 | `pool_selector` | The selector |
 | `student_model` | Model file, both MLPs, water-filling |

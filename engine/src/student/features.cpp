@@ -130,22 +130,38 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
     table.num_trajs = num_trajs;
 
     table.feature_names = {
-        "log_n",         "log_arc",       "log_cells_1km",    "log_rdp_err_2",
-        "log_rdp_err_8", "log_sed_err_8", "log_sig5_cnt_200", "log_sig5_d1",
-        "log_rng_uncov", "log_rng_boxes", "rng_ep_frac",
+        "log_n",         "log_arc",       "log_cells_1km", "log_rdp_err_2",    "log_rdp_err_8",
+        "log_sed_err_2", "log_sed_err_8", "log_arc_err_2", "log_sig5_cnt_200", "log_ep_cnt_200",
+        "log_sig5_d1",   "log_sig5_d10",  "log_rng_uncov", "log_rng_boxes",    "rng_ep_frac",
     };
 
     const std::size_t num_features = table.feature_names.size();
     table.values.assign(num_trajs * num_features, 0.0f);
 
-    // Precompute arc-lengths, 5-point signatures, and start-point spatial buckets
+    // Precompute arc-lengths, endpoints-only arc-sync deviation, 5-point signatures, and start
+    // spatial buckets
     std::vector<double> total_arcs(num_trajs, 0.0);
+    std::vector<double> arc_err_2(num_trajs, 0.0);
     std::vector<ArcSignature5> signatures(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
         const auto traj = db.trajectory(traj_idx);
         const auto arc_length = compute_arc_length(traj);
-        total_arcs[traj_idx] = arc_length.back();
+        const double total_arc = arc_length.back();
+        total_arcs[traj_idx] = total_arc;
         signatures[traj_idx] = compute_arc_signature5(traj, arc_length);
+        if (traj.size() > 2 && total_arc > 0.0) {
+            const double ax = traj.x.front(), ay = traj.y.front();
+            const double dx = traj.x.back() - ax, dy = traj.y.back() - ay;
+            const double inv_arc = 1.0 / total_arc;
+            double max_err_sq = 0.0;
+            for (std::size_t pt_idx = 1; pt_idx + 1 < traj.size(); ++pt_idx) {
+                const double u = arc_length[pt_idx] * inv_arc;
+                const double ex = ax + u * dx - traj.x[pt_idx];
+                const double ey = ay + u * dy - traj.y[pt_idx];
+                max_err_sq = std::max(max_err_sq, ex * ex + ey * ey);
+            }
+            arc_err_2[traj_idx] = std::sqrt(max_err_sq);
+        }
     });
 
     std::unordered_map<std::uint64_t, std::vector<std::size_t>> fine_start_grid;   // 500m
@@ -187,21 +203,32 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         }
 
         const auto [rdp_err_2, rdp_err_8] = probe_error_at_2_and_8(traj, false);
-        const double sed_err_8 = probe_error_at_2_and_8(traj, true).second;
+        const auto [sed_err_2, sed_err_8] = probe_error_at_2_and_8(traj, true);
 
         push_feature(std::log(static_cast<double>(std::max<std::size_t>(1, num_pts))));
         push_feature(std::log1p(total_arcs[traj_idx]));
         push_feature(std::log1p(static_cast<double>(cells_1km.size())));
         push_feature(std::log1p(rdp_err_2));
         push_feature(std::log1p(rdp_err_8));
+        push_feature(std::log1p(sed_err_2));
         push_feature(std::log1p(sed_err_8));
+        push_feature(std::log1p(arc_err_2[traj_idx]));
 
-        // Database context, without Fréchet: trajectories whose 5-point arc-length signature is
-        // within 200 m (absolute count: kNN and join competition grow with density), and the
-        // nearest signature distance
+        // Database context, without Fréchet: 5-point arc-length signature neighbours within 200 m,
+        // endpoint-only candidate neighbours within 200 m (join positives + negatives), and the
+        // 1st and 10th nearest signature distances (kNN density/cutoff proxies)
         const auto &sig_i = signatures[traj_idx];
         std::size_t near_neighbor_count = 0;
-        double nearest_sig_dist = std::numeric_limits<double>::infinity();
+        std::size_t ep_neighbor_count = 0;
+        std::array<double, 10> top10;
+        top10.fill(std::numeric_limits<double>::infinity());
+        auto insert_top10 = [&](double d) {
+            if (d >= top10.back())
+                return;
+            top10.back() = d;
+            for (std::size_t k = top10.size() - 1; k > 0 && top10[k] < top10[k - 1]; --k)
+                std::swap(top10[k], top10[k - 1]);
+        };
         auto scan_grid = [&](const auto &grid, double cell_m, bool count_near) {
             const auto gx = static_cast<std::int32_t>(std::floor(sig_i.x[0] / cell_m));
             const auto gy = static_cast<std::int32_t>(std::floor(sig_i.y[0] / cell_m));
@@ -214,26 +241,35 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
                         if (other_idx == traj_idx)
                             continue;
                         const auto &sig_j = signatures[other_idx];
-                        double sig_dist = 0.0;
-                        for (std::size_t m = 0; m < 5; ++m)
+                        const double d0 =
+                            std::hypot(sig_i.x[0] - sig_j.x[0], sig_i.y[0] - sig_j.y[0]);
+                        const double d4 =
+                            std::hypot(sig_i.x[4] - sig_j.x[4], sig_i.y[4] - sig_j.y[4]);
+                        double sig_dist = std::max(d0, d4);
+                        if (count_near && sig_dist <= 200.0)
+                            ++ep_neighbor_count;
+                        for (std::size_t m = 1; m < 4; ++m)
                             sig_dist = std::max(sig_dist, std::hypot(sig_i.x[m] - sig_j.x[m],
                                                                      sig_i.y[m] - sig_j.y[m]));
                         if (count_near && sig_dist <= 200.0)
                             ++near_neighbor_count;
-                        if (sig_dist < nearest_sig_dist)
-                            nearest_sig_dist = sig_dist;
+                        insert_top10(sig_dist);
                     }
                 }
             }
         };
         scan_grid(fine_start_grid, 500.0, true);
-        if (!std::isfinite(nearest_sig_dist))
+        if (!std::isfinite(top10.back())) {
+            top10.fill(std::numeric_limits<double>::infinity());
             scan_grid(coarse_start_grid, 2500.0, false);
-        if (!std::isfinite(nearest_sig_dist))
-            nearest_sig_dist = 5000.0;
+        }
+        const double nearest_sig_dist = std::isfinite(top10[0]) ? top10[0] : 5000.0;
+        const double tenth_sig_dist = std::isfinite(top10[9]) ? top10[9] : 5000.0;
 
         push_feature(std::log1p(static_cast<double>(near_neighbor_count)));
+        push_feature(std::log1p(static_cast<double>(ep_neighbor_count)));
         push_feature(std::log1p(nearest_sig_dist));
+        push_feature(std::log1p(tenth_sig_dist));
 
         // Sampled range boxes, scaled by N / valid boxes
         if (range_idx != nullptr && range_idx->valid_boxes > 0) {

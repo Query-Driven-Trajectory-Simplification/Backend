@@ -4,6 +4,7 @@
 #include "backend/engine/student/range_sampler.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -28,8 +29,36 @@ struct SelectorShape {
     bool operator==(const SelectorShape &) const = default;
 };
 
+// Precomputed per-trajectory pool state (arc lengths, probes, range coverage) reused across
+// multiple selector weight evaluations such as score-presets
+struct PreparedPool {
+    struct Probe {
+        double t = 0.0;
+        double x = 0.0;
+        double y = 0.0;
+    };
+
+    std::vector<double> arc_pool;
+    double inv_total_arc = 1.0;
+    std::vector<Probe> probes;
+    double inv_probes = 0.0;
+    std::vector<std::size_t> probe_start;
+    std::vector<double> unit_weights;
+    std::vector<std::vector<std::uint16_t>> candidate_covers;
+};
+
+PreparedPool prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                          const SelectorShape &shape,
+                          std::span<const SampledRangeBox> uncov_boxes = {},
+                          double uncov_frac = 1.0);
+
 // Greedy insertion on the candidate pool, then alternating knot polishing. Not submodular in
 // general (the max-deviation terms are not), so no approximation guarantee applies
+std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
+                                        std::span<const std::size_t> pool,
+                                        const PreparedPool &prepared, std::size_t budget,
+                                        const SelectorWeights &weights, const SelectorShape &shape);
+
 std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         std::span<const std::size_t> pool, std::size_t budget,
                                         const SelectorWeights &weights, const SelectorShape &shape,

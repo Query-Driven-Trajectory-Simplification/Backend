@@ -72,8 +72,8 @@ TEST(StudentTest, FeaturesAreExactAndFinite) {
     const auto features = student::extract_trajectory_features(db, &range_idx);
 
     EXPECT_EQ(features.num_trajs, db.size());
-    EXPECT_EQ(features.feature_names.size(), 11U);
-    EXPECT_EQ(features.values.size(), db.size() * 11U);
+    EXPECT_EQ(features.feature_names.size(), 15U);
+    EXPECT_EQ(features.values.size(), db.size() * 15U);
     for (float val : features.values)
         EXPECT_TRUE(std::isfinite(val));
 }
@@ -92,6 +92,11 @@ TEST(StudentTest, PoolSelectorPreservesExactBudget) {
                 student::select_on_pool(traj, pool, budget, {0.4, 1.3, 2.2},
                                         student::SelectorShape{}, range_idx.uncov_boxes[i]);
             check_valid_kept(traj, kept, budget);
+            const auto prepared = student::prepare_pool(traj, pool, student::SelectorShape{},
+                                                        range_idx.uncov_boxes[i]);
+            const auto kept_prepared = student::select_on_pool(
+                traj, pool, prepared, budget, {0.4, 1.3, 2.2}, student::SelectorShape{});
+            EXPECT_EQ(kept_prepared, kept);
         }
     }
 }
@@ -99,21 +104,21 @@ TEST(StudentTest, PoolSelectorPreservesExactBudget) {
 TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
     const auto db = make_synthetic_db();
     student::StudentModel model;
-    model.s1_in_dim = 11;
+    model.s1_in_dim = 15;
     model.num_anchors = 4;
-    model.s1_mean.assign(11, 0.0f);
-    model.s1_std.assign(11, 1.0f);
+    model.s1_mean.assign(15, 0.0f);
+    model.s1_std.assign(15, 1.0f);
     model.log_anchors = {std::log(2.0f), std::log(4.0f), std::log(8.0f), std::log(16.0f)};
     model.s1_layers.push_back(
-        {11, 4, false, std::vector<float>(44, 0.05f), {1.0f, 0.2f, 0.2f, 0.2f}, {}, {}});
+        {15, 4, false, std::vector<float>(60, 0.05f), {1.0f, 0.2f, 0.2f, 0.2f}, {}, {}});
 
-    model.s2_in_dim = 14;
+    model.s2_in_dim = 18;
     model.num_presets = 2;
-    model.s2_mean.assign(14, 0.0f);
-    model.s2_std.assign(14, 1.0f);
+    model.s2_mean.assign(18, 0.0f);
+    model.s2_std.assign(18, 1.0f);
     model.log_presets = {std::log(0.4f), std::log(1.3f), std::log(2.2f),
                          std::log(1.0f), std::log(1.0f), std::log(1.0f)};
-    model.s2_layers.push_back({14, 2, false, std::vector<float>(28, 0.01f), {0.0f, 0.0f}, {}, {}});
+    model.s2_layers.push_back({18, 2, false, std::vector<float>(36, 0.01f), {0.0f, 0.0f}, {}, {}});
 
     const std::size_t total_budget = db.size() * 2 + 60;
     const auto ctx = student::build_context(db, range_shape(), student::SelectorShape{});

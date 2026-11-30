@@ -369,17 +369,23 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
             base[i * 2 + 1] = score(teacher_kept[i]);
 
             const std::size_t budget = teacher_kept[i].size();
+            if (budget <= 2) {
+                for (std::size_t p = 0; p < num_presets; ++p)
+                    scores[i * num_presets + p] = base[i * 2];
+                return;
+            }
+            const bool need_prepare = budget < ctx.pools[i].size() && budget < traj.size();
+            const student::PreparedPool prepared =
+                need_prepare
+                    ? student::prepare_pool(traj, ctx.pools[i], ctx.shape, ctx.range.uncov_boxes[i],
+                                            ctx.range.uncov_frac[i])
+                    : student::PreparedPool{};
             std::vector<std::vector<std::size_t>> seen;
             std::vector<double> seen_score;
             for (std::size_t p = 0; p < num_presets; ++p) {
-                if (budget <= 2) {
-                    scores[i * num_presets + p] = base[i * 2];
-                    continue;
-                }
                 const student::SelectorWeights weights{presets[p][0], presets[p][1], presets[p][2]};
-                auto kept =
-                    student::select_on_pool(traj, ctx.pools[i], budget, weights, ctx.shape,
-                                            ctx.range.uncov_boxes[i], ctx.range.uncov_frac[i]);
+                auto kept = student::select_on_pool(traj, ctx.pools[i], prepared, budget, weights,
+                                                    ctx.shape);
                 // Presets often agree; score each distinct kept set once
                 const auto same = std::ranges::find(seen, kept);
                 if (same != seen.end()) {

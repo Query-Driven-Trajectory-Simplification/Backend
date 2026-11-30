@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 namespace student {
 
@@ -28,11 +29,7 @@ inline double ramp_unit(double dist_m, const SelectorShape &shape) {
                       0.0, 1.0);
 }
 
-struct Probe {
-    double t;
-    double x;
-    double y;
-};
+using Probe = PreparedPool::Probe;
 
 std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
                                 std::size_t count) {
@@ -220,14 +217,8 @@ SegmentScores eval_segment_scores(const core::TrajectoryView &traj,
     return scores;
 }
 
-} // namespace
-
-std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
-                                        std::span<const std::size_t> pool, std::size_t budget,
-                                        const SelectorWeights &weights, const SelectorShape &shape,
-                                        std::span<const SampledRangeBox> uncov_boxes,
-                                        double uncov_frac) {
-    const std::size_t traj_len = traj.size();
+std::optional<std::vector<std::size_t>>
+trivial_selection(std::size_t traj_len, std::span<const std::size_t> pool, std::size_t budget) {
     const std::size_t pool_size = pool.size();
     if (budget >= traj_len) {
         std::vector<std::size_t> all_indices(traj_len);
@@ -237,7 +228,7 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
     }
     budget = std::clamp(budget, std::size_t{2}, traj_len);
     if (budget == 2 || pool_size <= 2)
-        return {0, traj_len - 1};
+        return std::vector<std::size_t>{0, traj_len - 1};
     if (budget >= pool_size) {
         std::vector<std::size_t> kept_indices(pool.begin(), pool.end());
         if (kept_indices.size() < budget) {
@@ -254,44 +245,80 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
         }
         return kept_indices;
     }
+    return std::nullopt;
+}
+
+} // namespace
+
+PreparedPool prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                          const SelectorShape &shape, std::span<const SampledRangeBox> uncov_boxes,
+                          double uncov_frac) {
+    PreparedPool prepared;
+    const std::size_t pool_size = pool.size();
+    if (pool_size == 0)
+        return prepared;
 
     const auto full_arc = compute_arc_length(traj);
-    std::vector<double> arc_pool(pool_size);
+    prepared.arc_pool.resize(pool_size);
     for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos)
-        arc_pool[pool_pos] = full_arc[pool[pool_pos]];
-    const double inv_total_arc = 1.0 / std::max(1.0, arc_pool.back());
+        prepared.arc_pool[pool_pos] = full_arc[pool[pool_pos]];
+    prepared.inv_total_arc = 1.0 / std::max(1.0, prepared.arc_pool.back());
 
-    const auto probes = build_probes(traj, shape.max_gap_seconds, shape.probes);
-    const double inv_probes = probes.empty() ? 0.0 : 1.0 / static_cast<double>(probes.size());
-    std::vector<std::size_t> probe_start(pool_size, probes.size());
+    prepared.probes = build_probes(traj, shape.max_gap_seconds, shape.probes);
+    prepared.inv_probes =
+        prepared.probes.empty() ? 0.0 : 1.0 / static_cast<double>(prepared.probes.size());
+    prepared.probe_start.assign(pool_size, prepared.probes.size());
     {
         std::size_t probe_idx = 0;
         for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos) {
             const double cand_t = static_cast<double>(traj.t[pool[pool_pos]]);
-            while (probe_idx < probes.size() && probes[probe_idx].t < cand_t)
+            while (probe_idx < prepared.probes.size() && prepared.probes[probe_idx].t < cand_t)
                 ++probe_idx;
-            probe_start[pool_pos] = probe_idx;
+            prepared.probe_start[pool_pos] = probe_idx;
         }
-        probe_start[pool_size - 1] = probes.size();
+        prepared.probe_start[pool_size - 1] = prepared.probes.size();
     }
 
-    const auto range_model = build_range_model(traj, pool, uncov_boxes, uncov_frac);
-    const std::size_t num_units = range_model.unit_weights.size();
+    auto range_model = build_range_model(traj, pool, uncov_boxes, uncov_frac);
+    prepared.unit_weights = std::move(range_model.unit_weights);
+    prepared.candidate_covers = std::move(range_model.candidate_covers);
+    return prepared;
+}
+
+std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
+                                        std::span<const std::size_t> pool,
+                                        const PreparedPool &prepared, std::size_t budget,
+                                        const SelectorWeights &weights,
+                                        const SelectorShape &shape) {
+    const std::size_t traj_len = traj.size();
+    const std::size_t pool_size = pool.size();
+    if (auto trivial = trivial_selection(traj_len, pool, budget))
+        return std::move(*trivial);
+    budget = std::clamp(budget, std::size_t{2}, traj_len);
+
+    const auto &arc_pool = prepared.arc_pool;
+    const double inv_total_arc = prepared.inv_total_arc;
+    const auto &probes = prepared.probes;
+    const double inv_probes = prepared.inv_probes;
+    const auto &probe_start = prepared.probe_start;
+    const auto &unit_weights = prepared.unit_weights;
+    const auto &candidate_covers = prepared.candidate_covers;
+    const std::size_t num_units = unit_weights.size();
     std::vector<std::uint16_t> cover_counts(num_units, 0);
 
     auto add_cover = [&](std::size_t pool_pos) {
-        for (std::uint16_t unit_id : range_model.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : candidate_covers[pool_pos])
             cover_counts[unit_id] += 1;
     };
     auto remove_cover = [&](std::size_t pool_pos) {
-        for (std::uint16_t unit_id : range_model.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : candidate_covers[pool_pos])
             cover_counts[unit_id] -= 1;
     };
     auto range_gain_if_added = [&](std::size_t pool_pos) -> double {
         double gain = 0.0;
-        for (std::uint16_t unit_id : range_model.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : candidate_covers[pool_pos])
             if (cover_counts[unit_id] == 0)
-                gain += range_model.unit_weights[unit_id];
+                gain += unit_weights[unit_id];
         return gain;
     };
 
@@ -553,6 +580,17 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
     for (std::size_t idx = 0; idx < kept_positions.size(); ++idx)
         kept_indices[idx] = pool[kept_positions[idx]];
     return kept_indices;
+}
+
+std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
+                                        std::span<const std::size_t> pool, std::size_t budget,
+                                        const SelectorWeights &weights, const SelectorShape &shape,
+                                        std::span<const SampledRangeBox> uncov_boxes,
+                                        double uncov_frac) {
+    if (auto trivial = trivial_selection(traj.size(), pool, budget))
+        return std::move(*trivial);
+    const auto prepared = prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
+    return select_on_pool(traj, pool, prepared, budget, weights, shape);
 }
 
 } // namespace student
