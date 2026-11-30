@@ -1,0 +1,97 @@
+# The student
+
+A fast simplifier trained on the frozen teacher (`BUDGET_LOOP_REFINE`). It reads only the
+database: no query workloads and no Fréchet distances, apart from range boxes it samples from the
+database with the test generator's shape and acceptance rule (`config.range`). Inference takes
+about a second where the teacher takes minutes.
+
+It splits the problem the way the teacher's ablation splits its gain: allocation first, then the
+per-trajectory choice of points.
+
+1. **Budgets (Stage 1).** An MLP maps 15 features to a decreasing log marginal-value curve per
+   trajectory. Water-filling at one price gives budgets with the exact total. Training runs
+   through the water-filling (bisection, then an implicit-function step for the gradient) so the
+   curves reproduce the teacher's budgets at every training share at once; other shares come from
+   the same curves.
+2. **Points (Stage 2 + selector).** A selector (`pool_selector.cpp`) inserts points greedily
+   on a candidate pool by `w_geo * shape + w_wa * where-at + w_rng * range`, then polishes knots.
+   An MLP picks the weights per trajectory as a mixture of presets. Picking a single preset, or
+   adding RDP and SED as choices next to the presets, scored lower on the pseudo split.
+
+## Labels
+
+- Stage 1: the teacher's budgets at `student.train_shares`.
+- Stage 2 (`student_tool score-presets`): at each trajectory's teacher budget, every preset's
+  selector output is scored by the teacher's own per-trajectory value,
+  `Objective::independent_value` against the teacher's kept sets as partners. Range F1 has diminishing returns per box, so the
+  partners set what one trajectory's coverage is worth; the teacher's kept sets cover boxes about
+  as well as the student's outputs do. The target is a softmax over presets of the fraction of the
+  best preset's gain each one loses, divided by `tau`, weighted by how much value the choice
+  decides. Stage 2 therefore learns the teacher's objective for point choice, not its exact
+  points. Against RDP partners at equal budgets (the teacher's recipe-choice rule), as before
+  2026-11-29, the student weighted range more: on pseudo split 1001 range +0.014 and kNN −0.007
+  at 0.25 %, unseen join thresholds −0.002 to −0.005, J4 the same (+0.0005).
+
+## Protocol
+
+A seed's database is halved. For each half the teacher is run on that half alone, its labels
+exported and a model trained; the model is then applied to the other half as a database of its
+own and compared with the teacher run there. Train and test databases have the same size and
+density, which matters because kNN with fixed k and the database features depend on density.
+
+Knobs:
+- presets: a factor-4 log grid of `w_geo` and `w_rng` with `w_wa = 1`, fixed in advance;
+- the fixed-weight baseline: the preset with the highest total label score, chosen from labels;
+- `student.rb_passes` (2): the selector's knot-polish passes; its where-at probes per trajectory
+  follow `where_at.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
+  nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
+- `tau`: 0.003 (`TAU` in `train_student.py`), selected on pseudo split 1001 (the real query pool
+  never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
+- Stage 1 training settings, the 15 features, the pool and sampler constants and the selector's
+  shape mix (the `k*` constants in `pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
+  for insertion and `0.4 / 0.35 / 0.35 / 0.25` for the polish): set during development on pseudo
+  split 1001. The shape mix matters: replacing it with the teacher's shape term cost about 0.04 J4.
+
+## Evaluation rows (`student_tool eval`)
+
+| Row | Budgets | Points |
+|---|---|---|
+| `RDP_a0`, `SED_a0` | equal | RDP, SED |
+| `EQ+SEL_FIXED`, `EQ+SEL` | equal | selector, fixed preset / Stage 2 weights |
+| `S1+RDP`, `S1+SEL_FIXED`, `STUDENT` | Stage 1 | RDP / fixed / Stage 2 |
+| `TB+RDP`, `TB+SEL_FIXED`, `TB+SEL` | the teacher's | RDP / fixed / Stage 2 |
+| `TEACHER_BUDGET_RDP` | teacher's `BUDGET_RDP` | RDP |
+| `TEACHER_REFINE` | the teacher's | the teacher's |
+
+`STUDENT` vs `TB+SEL` is the cost of predicted budgets, `TB+SEL` vs `TEACHER_REFINE` the
+selector's ceiling, `*+SEL` vs `*+SEL_FIXED` what Stage 2 adds. `_pool.csv` has the pool's share
+of points and the share of the teacher's interior points inside it. The pool holds about 57 % of
+those points but costs the teacher only 0.003 J4 at every share: moving each of its points to the
+nearest pool point (5 seeds, 2026-11-29, a row removed since).
+
+## Run
+
+```bash
+cmake --build build-release
+cd student
+# develop on the pseudo split, then run the fresh seeds once
+.venv/bin/python run_full_benchmark.py --root ../results/<dev_dir> --seeds 42 --pseudo-split 1001
+.venv/bin/python run_full_benchmark.py --root ../results/<bench_dir>
+```
+
+Use a fresh `--root` after code changes: finished steps are skipped by marker files. Results go to
+`<root>/results.csv` and `results_pool.csv`. `--config` points every step at another config;
+`--tool` at a pinned copy of `student_tool`, so the build can change while a run is going.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `range_sampler` | Sampled range boxes and per-trajectory uncovered lists |
+| `features` | The 15 features |
+| `candidate_pool` | The pool the selector chooses from |
+| `pool_selector` | The selector |
+| `student_model` | Model file, both MLPs, water-filling |
+| `student` | `Context` and the inference steps |
+| `apps/student_tool.cpp` | export, score-presets, eval |
+| `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |

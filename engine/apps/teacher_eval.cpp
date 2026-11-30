@@ -43,6 +43,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 namespace {
 
 using core::KeptSets;
@@ -233,8 +237,17 @@ struct Arm {
     std::string name;
     double share;
     KeptSets kept;
-    std::optional<teacher::Objective::Terms> metrics; // the teacher's, if it computed them
+    std::optional<teacher::Objective::Terms> metrics; // the teacher's, filled in before it is freed
+    double j_t = 0.0;
+    double db_knn = std::numeric_limits<double>::quiet_NaN(); // --knn-check only
 };
+
+// glibc otherwise keeps freed memory in its thread arenas, and the process grows seed by seed
+void release_free_memory() {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
 
 // PARTNER: RDP with weight 1 + lambda for trajectories that have a join partner
 std::vector<Arm> baseline_arms(const core::TrajectoryDb &db,
@@ -701,6 +714,7 @@ int main(int argc, char **argv) try {
             "flr_pt1k,flr_seg1k,flr_pt500,flr_pt2k,flr_gauss1k");
 
     for (const auto seed : args.seeds.value_or(std::vector{base_config.seed})) {
+        release_free_memory();
         auto config = base_config;
         config.seed = seed;
         // Pseudo split: the database is split again and stands in for everything; the real query
@@ -731,14 +745,14 @@ int main(int argc, char **argv) try {
         if (outside > 0)
             teacher::add_ranked_neighbours(db, workloads, outside, seed, cache_dir);
         const auto pairs = workloads.positives;
-        const teacher::Teacher model(db, std::move(workloads),
-                                     pipeline::teacher_objective_config(config), seed);
+        std::optional<teacher::Teacher> model;
+        model.emplace(db, std::move(workloads), pipeline::teacher_objective_config(config), seed);
         timings << std::format("{},teacher_setup,{:.2f}\n", seed, core::seconds_since(start));
 
         std::vector<Arm> arms;
         for (const double share : config.budget_shares) {
             start = std::chrono::steady_clock::now();
-            for (auto &arm : model.run(allocation::total_budget(db, share), args.arms))
+            for (auto &arm : model->run(allocation::total_budget(db, share), args.arms))
                 arms.push_back({arm.name, share, core::to_kept(arm.simplification), arm.metrics});
             timings << std::format("{},teacher_{:g},{:.2f}\n", seed, share,
                                    core::seconds_since(start));
@@ -747,7 +761,7 @@ int main(int argc, char **argv) try {
             for (auto &arm : baseline_arms(db, pairs, config.budget_shares))
                 arms.push_back(std::move(arm));
             for (const double share : config.budget_shares)
-                for (auto &arm : model.single_recipes(allocation::total_budget(db, share)))
+                for (auto &arm : model->single_recipes(allocation::total_budget(db, share)))
                     arms.push_back(
                         {arm.name, share, core::to_kept(arm.simplification), arm.metrics});
         }
@@ -758,12 +772,32 @@ int main(int argc, char **argv) try {
         }
         hashes.flush();
 
+        // What the evaluation needs from the teacher, so it is freed before the held-out workloads
+        const auto floor_db = core::materialize(db, core::endpoints_only(db));
+        double db_knn_floor = kNan;
+        teacher::Objective::Terms teacher_floors{};
+        std::optional<query::KnnWorkload> self_knn;
+        {
+            const auto &objective = model->objective();
+            teacher_floors = objective.floors();
+            if (args.knn_check)
+                db_knn_floor = objective.knn_recall(floor_db);
+            for (auto &arm : arms) {
+                if (!arm.metrics)
+                    arm.metrics = objective.metrics(arm.kept);
+                arm.j_t = objective.total(*arm.metrics);
+                if (args.knn_check)
+                    arm.db_knn = objective.knn_recall(core::materialize(db, arm.kept));
+            }
+            self_knn = teacher::self_knn_workload(objective.workloads(), config.knn.p);
+        }
+        model.reset();
+        release_free_memory();
+
         // Held-out data from here on
         start = std::chrono::steady_clock::now();
         const auto pool = core::subset(source, parts.queries);
-        const pipeline::TestWorkloads test_workloads(
-            db, pool, config,
-            teacher::self_knn_workload(model.objective().workloads(), config.knn.p));
+        const pipeline::TestWorkloads test_workloads(db, pool, config, std::move(self_knn));
         // Both joins at other thresholds: does the join gain hold beyond the ones trained on?
         std::vector<query::JoinWorkload> other_joins;
         for (const double eps : args.eval_eps) {
@@ -780,7 +814,6 @@ int main(int argc, char **argv) try {
 
         const auto test = test_workloads.view();
         const auto &scoring = config.where_at_scoring;
-        const auto floor_db = core::materialize(db, core::endpoints_only(db));
         const auto floor = evaluator::Evaluator(db, floor_db, test, scoring).evaluate().scores;
         floors << std::format("{},{},{},{},{},{},{},{}\n", seed, floor.knn.recall_at_k,
                               floor.range_f1, floor.where_at.average_hit, floor.join.f1,
@@ -804,8 +837,6 @@ int main(int argc, char **argv) try {
                             .score);
                 }
 
-        const auto &objective = model.objective();
-        const double db_knn_floor = args.knn_check ? objective.knn_recall(floor_db) : kNan;
         std::optional<RangeRobustnessSuites> rr_suites;
         if (args.range_robustness)
             rr_suites = build_range_robustness_suites(db, floor_db, config.range, test.range,
@@ -817,8 +848,7 @@ int main(int argc, char **argv) try {
                 evaluator::Evaluator(db, compressed, test, scoring).evaluate().scores;
             const auto normalized = evaluator::normalize_scores(scores, floor);
             // The teacher's own estimate of each metric, next to the test's
-            const auto teacher_metrics = arm.metrics ? *arm.metrics : objective.metrics(arm.kept);
-            const auto &teacher_floors = objective.floors();
+            const auto &teacher_metrics = *arm.metrics;
             auto norm = [&](teacher::Objective::Term t) {
                 return (teacher_metrics[t] - teacher_floors[t]) / (1.0 - teacher_floors[t]);
             };
@@ -835,11 +865,11 @@ int main(int argc, char **argv) try {
                 scores.join.f1, scores.clustering.score, scores.where_at.within_radius,
                 scores.join.micro_f1, scores.knn.kendalls_tau_topk, normalized.knn,
                 normalized.range, normalized.where_at, normalized.join, normalized.clustering,
-                normalized.combined, objective.total(teacher_metrics),
-                scores.clustering.predicted_clusters, core::seconds_since(start),
-                mode_name(config.join.mode), scores.self_join.f1, normalized.self_join,
-                normalized.join_f1, normalized.clustering_score, scores.self_knn.recall_at_k,
-                normalized.self_knn, normalized.self_join_mean, normalized.combined_self, j_t4);
+                normalized.combined, arm.j_t, scores.clustering.predicted_clusters,
+                core::seconds_since(start), mode_name(config.join.mode), scores.self_join.f1,
+                normalized.self_join, normalized.join_f1, normalized.clustering_score,
+                scores.self_knn.recall_at_k, normalized.self_knn, normalized.self_join_mean,
+                normalized.combined_self, j_t4);
 
             for (std::size_t k = 0; k < other_joins.size(); ++k) {
                 const auto &workload = other_joins[k];
@@ -867,11 +897,10 @@ int main(int argc, char **argv) try {
                                  normalized.where_at, normalized.join, normalized.self_join,
                                  norm(teacher::Objective::Shape), norm(teacher::Objective::Margin));
             if (args.knn_check) {
-                const double db_knn = objective.knn_recall(compressed);
                 knn_check << std::format("{},{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
-                                         teacher_metrics[teacher::Objective::Knn], db_knn,
+                                         teacher_metrics[teacher::Objective::Knn], arm.db_knn,
                                          scores.knn.recall_at_k, norm(teacher::Objective::Knn),
-                                         (db_knn - db_knn_floor) / (1.0 - db_knn_floor),
+                                         (arm.db_knn - db_knn_floor) / (1.0 - db_knn_floor),
                                          normalized.knn);
                 knn_check.flush();
             }

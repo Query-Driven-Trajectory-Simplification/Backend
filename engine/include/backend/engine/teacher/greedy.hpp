@@ -61,10 +61,24 @@ class Greedy {
     SegGeom eval_seg_geom(std::span<const double> arc, std::size_t from, std::size_t to,
                           double near_sq, double far_sq) const;
 
+    // The points inside box b in increasing order, stored as runs: a trajectory crosses a box
+    // in one or two stretches
+    template <typename Fn> void for_each_point(std::size_t box, Fn &&fn) const {
+        for (auto r = m_box_run_offsets[box]; r < m_box_run_offsets[box + 1]; ++r)
+            for (auto k = m_box_runs[r].first; k < m_box_runs[r].last; ++k)
+                fn(static_cast<std::size_t>(k));
+    }
+    std::size_t box_count() const { return m_box_weight.size(); }
+
+    struct Run {
+        std::uint32_t first, last; // [first, last)
+    };
+
     core::TrajectoryView m_trajectory;
-    std::vector<std::vector<std::uint32_t>> m_box_points; // points inside each of i's boxes
-    std::vector<double> m_box_weight;                     // scaled J_T weight of each box
-    std::vector<std::uint64_t> m_offsets;                 // boxes of each point, CSR
+    std::vector<std::uint32_t> m_box_run_offsets; // runs of each of i's boxes, CSR
+    std::vector<Run> m_box_runs;
+    std::vector<double> m_box_weight;     // scaled J_T weight of each box
+    std::vector<std::uint64_t> m_offsets; // boxes of each point, CSR
     std::vector<std::uint32_t> m_point_boxes;
     std::vector<double> m_probe_t, m_probe_x, m_probe_y; // i's where-at probes, by time
     double m_probe_weight = 0;                           // scaled J_T weight of each probe

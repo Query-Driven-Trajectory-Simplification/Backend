@@ -8,6 +8,7 @@
 #include "backend/engine/query/where_at_query.hpp"
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/split/split.hpp"
+#include "backend/engine/student/pool_selector.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
@@ -38,6 +39,10 @@ struct Config {
     std::vector<double> join_score_eps_m;
     query::RouteClusteringConfig clustering;
     teacher::TeacherConfig teacher;
+    struct StudentConfig {
+        int rb_passes = 2;
+        std::vector<double> train_shares{0.0025, 0.01, 0.02};
+    } student;
 };
 
 // Reads a JSON config. Only data_path is required, a missing key keeps its default.
@@ -48,5 +53,8 @@ std::vector<double> teacher_extra_join_eps_m(const Config &config);
 teacher::WorkloadConfig teacher_workload_config(const Config &config);
 
 teacher::ObjectiveConfig teacher_objective_config(const Config &config);
+
+// The test where-at tolerance ramp and probe gap, for the student's selector
+student::SelectorShape student_selector_shape(const Config &config);
 
 } // namespace pipeline
