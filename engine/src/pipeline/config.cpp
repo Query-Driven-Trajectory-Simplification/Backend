@@ -216,15 +216,43 @@ Config parse_config(const json &data) {
     return config;
 }
 
-} // namespace
-
-Config load_config(const std::filesystem::path &path) {
+json read_json(const std::filesystem::path &path) {
     std::ifstream file(path);
     if (!file)
         throw std::invalid_argument("config: cannot open " + path.string());
+    return json::parse(file, nullptr, true, /*ignore_comments*/ true);
+}
 
+void merge_includes(json &root, const std::filesystem::path &path) {
+    if (!root.is_object() || !root.contains("include"))
+        return;
+    const auto includes = root["include"].get<std::vector<std::string>>();
+    root.erase("include");
+    for (const auto &name : includes) {
+        const auto include_path = path.parent_path() / name;
+        auto part = read_json(include_path);
+        if (!part.is_object())
+            throw std::invalid_argument("config: " + include_path.string() +
+                                        " must hold an object");
+        if (part.contains("include"))
+            throw std::invalid_argument("config: " + include_path.string() +
+                                        " cannot include other files");
+        for (auto &[key, value] : part.items()) {
+            if (root.contains(key))
+                throw std::invalid_argument("config: key '" + key + "' is set twice (again in " +
+                                            include_path.string() + ")");
+            root[key] = std::move(value);
+        }
+    }
+}
+
+} // namespace
+
+Config load_config(const std::filesystem::path &path) {
     try {
-        return parse_config(json::parse(file, nullptr, true, /*ignore_comments*/ true));
+        auto data = read_json(path);
+        merge_includes(data, path);
+        return parse_config(data);
     } catch (const json::exception &e) {
         // Wrong types and malformed JSON
         throw std::invalid_argument(std::string("config: ") + e.what());

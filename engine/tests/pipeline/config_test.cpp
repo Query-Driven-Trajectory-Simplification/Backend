@@ -140,6 +140,43 @@ TEST(Config, RejectsUnknownKeysAndNestedSeeds) {
     }
 }
 
+TEST(Config, IncludesMergeTopLevelKeys) {
+    const auto dir = std::filesystem::temp_directory_path() / "config_include";
+    std::filesystem::create_directories(dir / "parts");
+    std::ofstream(dir / "parts" / "queries.json") << R"({"knn": {"k": 3}, "frechet": "Discrete"})";
+    std::ofstream(dir / "parts" / "student.json") << R"({"student": {"rb_passes": 4}})";
+    std::ofstream(dir / "main.json") << R"({
+        "data_path": "d", "seed": 7,
+        "include": ["parts/queries.json", "parts/student.json"]
+    })";
+    const auto config = pipeline::load_config(dir / "main.json");
+    EXPECT_EQ(config.seed, 7u);
+    EXPECT_EQ(config.knn.k, 3);
+    EXPECT_EQ(config.knn.frechet, query::FrechetVariant::Discrete);
+    EXPECT_EQ(config.student.rb_passes, 4);
+}
+
+TEST(Config, RejectsBadIncludes) {
+    const auto dir = std::filesystem::temp_directory_path() / "config_bad_include";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "knn.json") << R"({"knn": {"k": 3}})";
+    std::ofstream(dir / "nested.json") << R"({"include": ["knn.json"]})";
+    std::ofstream(dir / "array.json") << R"([1, 2])";
+    std::ofstream(dir / "unknown.json") << R"({"knnn": {"k": 3}})";
+    const auto load_with = [&](const std::string &body) {
+        std::ofstream(dir / "main.json") << R"({"data_path": "d", )" + body + "}";
+        return pipeline::load_config(dir / "main.json");
+    };
+    EXPECT_NO_THROW(load_with(R"("include": ["knn.json"])"));
+    EXPECT_THROW(load_with(R"("knn": {"k": 5}, "include": ["knn.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": ["knn.json", "knn.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": ["nested.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": ["array.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": ["unknown.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": ["missing.json"])"), std::invalid_argument);
+    EXPECT_THROW(load_with(R"("include": "knn.json")"), std::invalid_argument);
+}
+
 TEST(Config, ExportIsExplicitlyEnabled) {
     EXPECT_FALSE(pipeline::load_config(
                      write_config("export_default.json", R"({"data_path":"data.parquet"})"))
