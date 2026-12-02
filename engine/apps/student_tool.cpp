@@ -560,9 +560,10 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                 continue;
             const student::SelectorWeights fixed{model->fixed_weights[0], model->fixed_weights[1],
                                                  model->fixed_weights[2]};
+            const std::vector<student::SelectorWeights> fixed_for_all(db.size(), fixed);
             {
-                auto [kept, ms] =
-                    timed([&] { return student::select_points(db, input_ctx, budgets, fixed); });
+                auto [kept, ms] = timed(
+                    [&] { return student::select_points(db, input_ctx, budgets, fixed_for_all); });
                 report(name + "+SEL_FIXED", share, total_budget, kept, ms);
             }
             if (name == "S1") {

@@ -49,12 +49,4 @@ core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
     return kept;
 }
 
-core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
-                                            const StudentInputs &input_ctx,
-                                            std::span<const std::size_t> budgets,
-                                            const SelectorWeights &weights) {
-    const std::vector<SelectorWeights> all(db.size(), weights);
-    return select_points(db, input_ctx, budgets, all);
-}
-
 } // namespace student

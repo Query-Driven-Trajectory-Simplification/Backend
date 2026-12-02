@@ -10,14 +10,10 @@
 
 namespace student {
 
-// The selector on each trajectory's pool, one weight set per trajectory or one for all
+// The selector on each trajectory's pool, one weight set per trajectory
 core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
                                             const StudentInputs &input_ctx,
                                             std::span<const std::size_t> budgets,
                                             std::span<const SelectorWeights> weights);
-core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
-                                            const StudentInputs &input_ctx,
-                                            std::span<const std::size_t> budgets,
-                                            const SelectorWeights &weights);
 
 } // namespace student
