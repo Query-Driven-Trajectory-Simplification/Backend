@@ -92,6 +92,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `candidate_pool` | The pool the selector chooses from |
 | `pool_selector` | The selector |
 | `student_model` | Model file, both MLPs, water-filling |
-| `student` | `StudentInputs` and the inference steps |
+| `student` | `StudentInputs`, Stage 1 and Stage 2 predictions, and the full inference call |
+| `point_selection` | The selector applied to every trajectory (`select_points`) |
 | `apps/student_tool.cpp` | export, score-presets, eval |
 | `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |

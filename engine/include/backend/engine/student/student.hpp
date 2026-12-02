@@ -39,16 +39,6 @@ std::vector<SelectorWeights> predict_weights(const StudentInputs &input_ctx,
                                              const StudentModel &model,
                                              std::span<const std::size_t> budgets);
 
-// The selector on each trajectory's pool, one weight set per trajectory or one for all
-core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
-                                            const StudentInputs &input_ctx,
-                                            std::span<const std::size_t> budgets,
-                                            std::span<const SelectorWeights> weights);
-core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
-                                            const StudentInputs &input_ctx,
-                                            std::span<const std::size_t> budgets,
-                                            const SelectorWeights &weights);
-
 struct SimplifyResult {
     core::KeptPointsPerTrajectory kept;
     double ml_ms = 0.0;     // both MLPs and water-filling

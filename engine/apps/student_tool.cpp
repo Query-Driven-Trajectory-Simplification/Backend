@@ -19,6 +19,7 @@
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/sed.hpp"
 #include "backend/engine/split/split.hpp"
+#include "backend/engine/student/point_selection.hpp"
 #include "backend/engine/student/pool_selector.hpp"
 #include "backend/engine/student/student.hpp"
 #include "backend/engine/teacher/objective.hpp"
