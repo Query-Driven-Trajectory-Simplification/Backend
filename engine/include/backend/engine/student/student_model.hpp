@@ -12,6 +12,23 @@
 
 namespace student {
 
+// Model file header
+inline constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
+inline constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
+
+// MLP. Both match PyTorch's defaults, which train_student.py uses
+inline constexpr double kLayerNormEps = 1e-5;        // nn.LayerNorm eps
+inline constexpr double kSoftplusLinearAbove = 20.0; // F.softplus threshold: above it, x itself
+
+// Stage 1 curves and water-filling. Each must match train_student.py, or training and inference
+// compute different budgets
+inline constexpr double kMinCurveDrop = 1e-2;     // added to every softplus drop between anchors
+inline constexpr double kTailSlopeGuard = 1e-3;   // keeps the tail's division away from 0
+inline constexpr double kMaxTailLog = 4.0;        // tail past the last anchor, in log budget
+inline constexpr double kEtaSearchBelow = 15.0;   // bisection starts this far below the curves
+inline constexpr double kEtaSearchAbove = 2.0;    // and this far above
+inline constexpr int kBisectionSteps = 44;
+
 struct MlpLayer {
     std::uint32_t in_dim = 0;
     std::uint32_t out_dim = 0;

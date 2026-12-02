@@ -14,9 +14,6 @@ namespace student {
 
 namespace {
 
-constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
-constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
-
 template <typename T> T read_pod(std::istream &in) {
     T value{};
     if (!in.read(reinterpret_cast<char *>(&value), sizeof(T)))
@@ -73,7 +70,7 @@ void run_mlp(std::span<const MlpLayer> layers, std::span<const float> input,
                 variance += diff * diff;
             }
             variance /= static_cast<double>(layer.out_dim);
-            const double inv_std = 1.0 / std::sqrt(variance + 1e-5);
+            const double inv_std = 1.0 / std::sqrt(variance + kLayerNormEps);
             for (std::uint32_t out_idx = 0; out_idx < layer.out_dim; ++out_idx) {
                 const double normed =
                     (next_activations[out_idx] - mean) * inv_std * layer.ln_gamma[out_idx] +
@@ -109,7 +106,8 @@ double continuous_budget_for_curve(const double *curve, std::size_t num_anchors,
     }
     const double last_slope =
         (curve[num_anchors - 2] - curve[num_anchors - 1]) / anchor_steps.back();
-    const double tail = std::clamp((curve[num_anchors - 1] - eta) / (last_slope + 1e-3), 0.0, 4.0);
+    const double tail = std::clamp((curve[num_anchors - 1] - eta) / (last_slope + kTailSlopeGuard),
+                                   0.0, kMaxTailLog);
     return std::clamp(std::exp(log_budget + tail),
                       static_cast<double>(std::min<std::size_t>(2, traj_len)),
                       static_cast<double>(traj_len));
@@ -132,9 +130,9 @@ double bisect_water_level(std::span<const double> marginal_curves,
                 high_eta = val;
         }
     }
-    low_eta -= 15.0;
-    high_eta += 2.0;
-    for (int iter = 0; iter < 44; ++iter) {
+    low_eta -= kEtaSearchBelow;
+    high_eta += kEtaSearchAbove;
+    for (int iter = 0; iter < kBisectionSteps; ++iter) {
         const double mid_eta = 0.5 * (low_eta + high_eta);
         double budget_sum = 0.0;
         for (std::size_t traj_idx = 0; traj_idx < lengths.size(); ++traj_idx) {
@@ -201,7 +199,9 @@ std::vector<double> predict_marginal_curves(const StudentModel &model,
         curve_out[0] = current_val;
         for (std::size_t anchor_idx = 1; anchor_idx < num_anchors; ++anchor_idx) {
             const double raw_step = static_cast<double>(activations[anchor_idx]);
-            current_val -= ((raw_step > 20.0 ? raw_step : std::log1p(std::exp(raw_step))) + 1e-2);
+            current_val -= ((raw_step > kSoftplusLinearAbove ? raw_step
+                                                             : std::log1p(std::exp(raw_step))) +
+                            kMinCurveDrop);
             curve_out[anchor_idx] = current_val;
         }
     });
