@@ -23,12 +23,23 @@ inline constexpr double kNotFoundM = 5000.0;   // distance when no neighbour fou
 // Columns of TrajectoryFeatureTable, in order
 inline constexpr std::array<std::string_view, 15> kFeatureNames = {
     // 1-8: the trajectory alone
-    "log_n", "log_arc", "log_cells_1km", "log_rdp_err_2", "log_rdp_err_8", "log_sed_err_2",
-    "log_sed_err_8", "log_arc_err_2",
+    "log_n",
+    "log_arc",
+    "log_cells_1km",
+    "log_rdp_err_2",
+    "log_rdp_err_8",
+    "log_sed_err_2",
+    "log_sed_err_8",
+    "log_arc_err_2",
     // 9-12: neighbours in the database
-    "log_sig5_cnt_200", "log_ep_cnt_200", "log_sig5_d1", "log_sig5_d10",
+    "log_sig5_cnt_200",
+    "log_ep_cnt_200",
+    "log_sig5_d1",
+    "log_sig5_d10",
     // 13-15: sampled range boxes
-    "log_rng_uncov", "log_rng_boxes", "rng_ep_frac",
+    "log_rng_uncov",
+    "log_rng_boxes",
+    "rng_ep_frac",
 };
 inline constexpr std::size_t kNumFeatures = kFeatureNames.size();
 

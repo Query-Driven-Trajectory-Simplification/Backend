@@ -28,6 +28,14 @@ ANCHORS = np.array([2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 51
 LOG_ANCHORS = np.log(ANCHORS)
 MODEL_MAGIC = 0x53544431  # "STD1"
 MODEL_VERSION = 2  # 2: fixed preset weights at the end
+# Stage 1 curves and water-filling. Must match the constants of the same name in
+# engine/include/backend/engine/student/student_model.hpp and water_filling.hpp
+MIN_CURVE_DROP = 1e-2
+TAIL_SLOPE_GUARD = 1e-3
+MAX_TAIL_LOG = 4.0
+ETA_SEARCH_BELOW = 15.0
+ETA_SEARCH_ABOVE = 2.0
+BISECTION_STEPS = 44
 # Stage 2 target temperature, chosen on pseudo split 1001 from {0.001, 0.003, 0.01, 0.03}; J4 was
 # flat across them
 TAU = 0.003
@@ -71,20 +79,22 @@ class MonotoneMarginalCurveNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         raw = self.net(x)
         start = raw[:, :1]
-        drops = F.softplus(raw[:, 1:]) + 1e-2  # strictly positive drops enforce monotonicity
+        drops = F.softplus(raw[:, 1:]) + MIN_CURVE_DROP  # strictly positive drops enforce monotonicity
         return torch.cat([start, start - torch.cumsum(drops, dim=1)], dim=1)
 
 
 def eval_continuous_budget(
     marginal_curves: torch.Tensor, eta: torch.Tensor, lengths: torch.Tensor, log_anchors: torch.Tensor
 ):
-    # Mirrors continuous_budget_for_curve in student_model.cpp
+    # Mirrors continuous_budget_for_curve in water_filling.cpp
     frac = torch.clamp(
         (marginal_curves[:, :-1] - eta) / (marginal_curves[:, :-1] - marginal_curves[:, 1:]), 0.0, 1.0
     )
     log_budget = log_anchors[0] + (frac * (log_anchors[1:] - log_anchors[:-1]).unsqueeze(0)).sum(dim=1)
     last_slope = (marginal_curves[:, -2] - marginal_curves[:, -1]) / (log_anchors[-1] - log_anchors[-2])
-    tail = torch.clamp((marginal_curves[:, -1] - eta) / (last_slope + 1e-3), min=0.0, max=4.0)
+    tail = torch.clamp(
+        (marginal_curves[:, -1] - eta) / (last_slope + TAIL_SLOPE_GUARD), min=0.0, max=MAX_TAIL_LOG
+    )
     return torch.minimum(torch.clamp(torch.exp(log_budget + tail), min=2.0), lengths.float())
 
 
@@ -93,9 +103,10 @@ def differentiable_water_filling(
 ):
     """1D Lagrangian water-filling with exact Implicit Function Theorem (IFT) backward pass."""
     with torch.no_grad():
-        # Same bounds and steps as bisect_water_level in student_model.cpp
-        low_eta, high_eta = marginal_curves.min() - 15.0, marginal_curves.max() + 2.0
-        for _ in range(44):
+        # Same bounds and steps as bisect_water_level in water_filling.cpp
+        low_eta = marginal_curves.min() - ETA_SEARCH_BELOW
+        high_eta = marginal_curves.max() + ETA_SEARCH_ABOVE
+        for _ in range(BISECTION_STEPS):
             mid_eta = 0.5 * (low_eta + high_eta)
             if eval_continuous_budget(marginal_curves, mid_eta, lengths, log_anchors).sum() > total_budget:
                 low_eta = mid_eta

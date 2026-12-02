@@ -13,9 +13,9 @@ namespace student {
 
 namespace {
 
-template <typename T> T read_pod(std::istream &in) {
-    T value{};
-    if (!in.read(reinterpret_cast<char *>(&value), sizeof(T)))
+std::uint32_t read_u32(std::istream &in) {
+    std::uint32_t value = 0;
+    if (!in.read(reinterpret_cast<char *>(&value), sizeof(value)))
         throw std::runtime_error("unexpected EOF reading student model");
     return value;
 }
@@ -29,12 +29,12 @@ std::vector<float> read_floats(std::istream &in, std::size_t count) {
 }
 
 std::vector<MlpLayer> read_layers(std::istream &in) {
-    const auto num_layers = read_pod<std::uint32_t>(in);
+    const auto num_layers = read_u32(in);
     std::vector<MlpLayer> layers(num_layers);
     for (auto &layer : layers) {
-        layer.in_dim = read_pod<std::uint32_t>(in);
-        layer.out_dim = read_pod<std::uint32_t>(in);
-        layer.has_layernorm = read_pod<std::uint32_t>(in) != 0;
+        layer.in_dim = read_u32(in);
+        layer.out_dim = read_u32(in);
+        layer.has_layernorm = read_u32(in) != 0;
         layer.weight = read_floats(in, static_cast<std::size_t>(layer.out_dim) * layer.in_dim);
         layer.bias = read_floats(in, layer.out_dim);
         if (layer.has_layernorm) {
@@ -91,19 +91,19 @@ StudentModel load_model(const std::filesystem::path &path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("cannot open student model: " + path.string());
-    if (read_pod<std::uint32_t>(in) != kModelMagic || read_pod<std::uint32_t>(in) != kModelVersion)
+    if (read_u32(in) != kModelMagic || read_u32(in) != kModelVersion)
         throw std::runtime_error("invalid student model header: " + path.string());
 
     StudentModel model;
-    model.s1_in_dim = read_pod<std::uint32_t>(in);
-    model.num_anchors = read_pod<std::uint32_t>(in);
+    model.s1_in_dim = read_u32(in);
+    model.num_anchors = read_u32(in);
     model.s1_mean = read_floats(in, model.s1_in_dim);
     model.s1_std = read_floats(in, model.s1_in_dim);
     model.log_anchors = read_floats(in, model.num_anchors);
     model.s1_layers = read_layers(in);
 
-    model.s2_in_dim = read_pod<std::uint32_t>(in);
-    model.num_presets = read_pod<std::uint32_t>(in);
+    model.s2_in_dim = read_u32(in);
+    model.num_presets = read_u32(in);
     model.s2_mean = read_floats(in, model.s2_in_dim);
     model.s2_std = read_floats(in, model.s2_in_dim);
     model.log_presets = read_floats(in, static_cast<std::size_t>(model.num_presets) * 3);
@@ -124,19 +124,19 @@ std::vector<double> predict_marginal_curves(const StudentModel &model,
     std::vector<double> marginal_curves(num_trajs * num_anchors, 0.0);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
         std::vector<float> input(num_features), activations, scratch;
-        const float *feature_row = feats.values.data() + traj_idx * num_features;
+        const auto feature_row =
+            std::span(feats.values).subspan(traj_idx * num_features, num_features);
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)
             input[feat_idx] =
                 (feature_row[feat_idx] - model.s1_mean[feat_idx]) / model.s1_std[feat_idx];
         run_mlp(model.s1_layers, input, activations, scratch);
 
         // Softplus drops keep the curve strictly decreasing, as in training
-        double *curve_out = marginal_curves.data() + traj_idx * num_anchors;
-        curve_out[0] = static_cast<double>(activations[0]);
+        const auto curve = std::span(marginal_curves).subspan(traj_idx * num_anchors, num_anchors);
+        curve[0] = activations[0];
         for (std::size_t anchor_idx = 1; anchor_idx < num_anchors; ++anchor_idx)
-            curve_out[anchor_idx] =
-                curve_out[anchor_idx - 1] -
-                (softplus(static_cast<double>(activations[anchor_idx])) + kMinCurveDrop);
+            curve[anchor_idx] =
+                curve[anchor_idx - 1] - (softplus(activations[anchor_idx]) + kMinCurveDrop);
     });
     return marginal_curves;
 }

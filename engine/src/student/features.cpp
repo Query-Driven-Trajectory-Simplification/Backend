@@ -90,8 +90,7 @@ ArcSignature5 compute_arc_signature5(const core::TrajectoryView &traj,
     const double total_arc = arc_length.back();
     const std::size_t num_samples = sig.x.size();
     for (std::size_t sample_idx = 0; sample_idx < num_samples; ++sample_idx) {
-        const double share =
-            static_cast<double>(sample_idx) / static_cast<double>(num_samples - 1);
+        const double share = static_cast<double>(sample_idx) / static_cast<double>(num_samples - 1);
         const double target_arc = total_arc * share;
 
         // The last share is exactly 1, so target_arc never passes the end
