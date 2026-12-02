@@ -90,7 +90,9 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `range_sampler` | Sampled range boxes and per-trajectory uncovered lists |
 | `features` | The 15 features |
 | `candidate_pool` | The pool the selector chooses from |
-| `pool_selector` | The selector |
+| `pool_selector` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
+| `prepared_pool` | `prepare_pool`: arc lengths, where-at probes and the range coverage model |
+| `segment_scores` | `SegmentScores` of the segment between two knots (`detail`, internal) |
 | `student_model` | Model file, both MLPs, water-filling |
 | `student` | `StudentInputs`, Stage 1 and Stage 2 predictions, and the full inference call |
 | `point_selection` | The selector applied to every trajectory (`select_points`) |

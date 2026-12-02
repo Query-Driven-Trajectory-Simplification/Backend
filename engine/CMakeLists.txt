@@ -53,6 +53,8 @@ add_library(engine
     src/student/range_sampler.cpp
     src/student/features.cpp
     src/student/pool_selector.cpp
+    src/student/prepared_pool.cpp
+    src/student/segment_scores.cpp
     src/student/student_model.cpp
     src/student/point_selection.cpp
     src/student/student.cpp
