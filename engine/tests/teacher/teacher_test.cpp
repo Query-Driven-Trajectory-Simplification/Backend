@@ -80,15 +80,15 @@ class TeacherTest : public ::testing::Test {
     std::filesystem::path m_dir;
 };
 
-teacher::KeptSets endpoints(const core::TrajectoryDb &db) {
-    teacher::KeptSets kept(db.size());
+teacher::KeptPointsPerTrajectory endpoints(const core::TrajectoryDb &db) {
+    teacher::KeptPointsPerTrajectory kept(db.size());
     for (std::size_t i = 0; i < db.size(); ++i)
         kept[i] = {0, db.trajectory(i).size() - 1};
     return kept;
 }
 
-teacher::KeptSets every_point(const core::TrajectoryDb &db) {
-    teacher::KeptSets kept(db.size());
+teacher::KeptPointsPerTrajectory every_point(const core::TrajectoryDb &db) {
+    teacher::KeptPointsPerTrajectory kept(db.size());
     for (std::size_t i = 0; i < db.size(); ++i) {
         kept[i].resize(db.trajectory(i).size());
         for (std::size_t k = 0; k < kept[i].size(); ++k)
@@ -431,7 +431,7 @@ TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
     const teacher::Objective objective(db, workloads);
     ASSERT_EQ(objective.join_terms(), 3u);
 
-    auto macro_f1 = [&](const teacher::KeptSets &kept, std::size_t term) {
+    auto macro_f1 = [&](const teacher::KeptPointsPerTrajectory &kept, std::size_t term) {
         const teacher::PreparedTrajectories prepared(db, kept);
         const auto views = prepared.views();
         double sum = 0;
@@ -975,7 +975,8 @@ TEST_F(TeacherTest, BoundedKnnProposalsMatchFullDistances) {
             return kept;
         };
         for (const bool start_full : {true, false}) {
-            teacher::KeptSets state = start_full ? every_point(db) : teacher::KeptSets(db.size());
+            teacher::KeptPointsPerTrajectory state =
+                start_full ? every_point(db) : teacher::KeptPointsPerTrajectory(db.size());
             if (!start_full)
                 for (std::size_t i = 0; i < db.size(); ++i)
                     state[i] = random_kept(i);
@@ -1037,7 +1038,7 @@ TEST_F(TeacherTest, WatchingVersionsMakesKnnProposalsExact) {
         kept.push_back(n - 1);
         return kept;
     };
-    teacher::KeptSets state(db.size());
+    teacher::KeptPointsPerTrajectory state(db.size());
     for (std::size_t i = 0; i < db.size(); ++i)
         state[i] = random_kept(i, 1000);
     const teacher::PreparedTrajectories prepared(db, state);

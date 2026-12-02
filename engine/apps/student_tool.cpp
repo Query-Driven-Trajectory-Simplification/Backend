@@ -72,7 +72,8 @@ template <typename T> std::vector<T> read_raw(const std::filesystem::path &path)
     return values;
 }
 
-void save_kept_binary(const std::filesystem::path &path, const core::KeptSets &kept) {
+void save_kept_binary(const std::filesystem::path &path,
+                      const core::KeptPointsPerTrajectory &kept) {
     if (path.has_parent_path())
         std::filesystem::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
@@ -88,13 +89,13 @@ void save_kept_binary(const std::filesystem::path &path, const core::KeptSets &k
     }
 }
 
-core::KeptSets load_kept_binary(const std::filesystem::path &path) {
+core::KeptPointsPerTrajectory load_kept_binary(const std::filesystem::path &path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw std::runtime_error("cannot open kept binary: " + path.string());
     std::uint64_t num_trajs = 0;
     in.read(reinterpret_cast<char *>(&num_trajs), sizeof(num_trajs));
-    core::KeptSets kept(num_trajs);
+    core::KeptPointsPerTrajectory kept(num_trajs);
     for (std::uint64_t i = 0; i < num_trajs; ++i) {
         std::uint32_t count = 0;
         in.read(reinterpret_cast<char *>(&count), sizeof(count));
@@ -108,7 +109,7 @@ core::KeptSets load_kept_binary(const std::filesystem::path &path) {
     return kept;
 }
 
-std::vector<std::size_t> kept_sizes(const core::KeptSets &kept) {
+std::vector<std::size_t> kept_sizes(const core::KeptPointsPerTrajectory &kept) {
     std::vector<std::size_t> sizes(kept.size());
     for (std::size_t i = 0; i < kept.size(); ++i)
         sizes[i] = kept[i].size();
@@ -208,7 +209,7 @@ SplitData load_split(const pipeline::Config &config, const CliArgs &args, std::u
             cache_dir / std::format("half_{}", args.split == "half1" ? 1 : 0), std::move(label)};
 }
 
-void validate_kept(const core::KeptSets &kept, const core::TrajectoryDb &db,
+void validate_kept(const core::KeptPointsPerTrajectory &kept, const core::TrajectoryDb &db,
                    std::size_t expected_budget) {
     if (kept.size() != db.size())
         throw std::runtime_error("kept size mismatch");
@@ -243,8 +244,9 @@ teacher::TeacherWorkloads load_teacher_workloads(const core::TrajectoryDb &db,
     return workloads;
 }
 
-core::KeptSets rdp_at(const core::TrajectoryDb &db, std::span<const std::size_t> budgets) {
-    core::KeptSets kept(db.size());
+core::KeptPointsPerTrajectory rdp_at(const core::TrajectoryDb &db,
+                                     std::span<const std::size_t> budgets) {
+    core::KeptPointsPerTrajectory kept(db.size());
     core::parallel_for(db.size(), [&](std::size_t i) {
         kept[i] = selection::rdp::simplify(db.trajectory(i), budgets[i]);
     });
@@ -461,7 +463,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     }
 
     auto report = [&](const std::string &label, double share, std::size_t total_budget,
-                      const core::KeptSets &kept, double ms) {
+                      const core::KeptPointsPerTrajectory &kept, double ms) {
         validate_kept(kept, db, total_budget);
         const auto simplified_db = core::materialize(db, kept);
         const auto raw_scores =
@@ -514,7 +516,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         }
         {
             auto [kept, ms] = timed([&] {
-                core::KeptSets out(db.size());
+                core::KeptPointsPerTrajectory out(db.size());
                 core::parallel_for(db.size(), [&](std::size_t i) {
                     out[i] = selection::sed::simplify(db.trajectory(i), equal[i]);
                 });
@@ -523,7 +525,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             report("SED_a0", share, total_budget, kept, ms);
         }
 
-        std::optional<core::KeptSets> teacher_kept;
+        std::optional<core::KeptPointsPerTrajectory> teacher_kept;
         std::optional<std::vector<std::size_t>> teacher_rdp_budgets;
         if (args.teacher_dir) {
             const auto kept_path = *args.teacher_dir / std::format("teacher_kept_{:g}.bin", share);

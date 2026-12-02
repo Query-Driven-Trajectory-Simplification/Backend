@@ -46,7 +46,7 @@ constexpr double kMinRoundGain = 1.5e-4;
 constexpr double kMinImprovement = 1e-12;
 
 // candidates[c][i]: trajectory i simplified by kCandidates[c] at budgets[i]
-using Candidates = std::array<KeptSets, kCandidates.size()>;
+using Candidates = std::array<KeptPointsPerTrajectory, kCandidates.size()>;
 using Methods = std::vector<std::size_t>; // per trajectory
 
 // The first candidate up to c that keeps the same points as c, kept(k) giving candidate k's set
@@ -170,8 +170,8 @@ Candidates make_candidates(const Objective &objective, const std::vector<std::si
     return candidates;
 }
 
-KeptSets assemble(const Candidates &candidates, const Methods &method) {
-    KeptSets kept(method.size());
+KeptPointsPerTrajectory assemble(const Candidates &candidates, const Methods &method) {
+    KeptPointsPerTrajectory kept(method.size());
     for (std::size_t i = 0; i < method.size(); ++i)
         kept[i] = candidates[method[i]][i];
     return kept;
@@ -221,8 +221,8 @@ struct Curves {
 };
 
 Curves build_curves(const core::TrajectoryDb &db, const Objective &objective,
-                    const KeptSets &partners, const std::vector<std::size_t> &caps, Makers &makers,
-                    bool rdp_only) {
+                    const KeptPointsPerTrajectory &partners, const std::vector<std::size_t> &caps,
+                    Makers &makers, bool rdp_only) {
     Curves curves{std::vector<Curve>(db.size()), std::vector<Curve>(db.size())};
     const PreparedTrajectories prepared(db, partners);
     const auto partner_views = prepared.views();
@@ -468,7 +468,7 @@ Checked checked_loop(const Objective &objective, const Candidates &candidates, c
 }
 
 struct Refined {
-    KeptSets kept;
+    KeptPointsPerTrajectory kept;
     double value;
     std::optional<Objective::Terms> metrics;
     bool reverted = false;
@@ -477,8 +477,9 @@ struct Refined {
 // Alternating free-knot refinement (knot shifts at fixed per-trajectory budgets) and 1-point
 // cross-trajectory budget trading against live tracked exact J_T
 Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
-                      const std::vector<std::size_t> &caps, Makers &makers, KeptSets kept,
-                      double start_value, Search::Trackers *reused = nullptr) {
+                      const std::vector<std::size_t> &caps, Makers &makers,
+                      KeptPointsPerTrajectory kept, double start_value,
+                      Search::Trackers *reused = nullptr) {
     const std::size_t n = db.size();
     std::vector<PreparedTrajectory> owned;
     owned.reserve(n);

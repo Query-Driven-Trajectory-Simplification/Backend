@@ -46,12 +46,13 @@ std::vector<SelectorWeights> predict_weights(const StudentInputs &input_ctx,
     return predict_selector_weights(model, input_ctx.features, input_ctx.lengths, budgets);
 }
 
-core::KeptSets select_points(const core::TrajectoryDb &db, const StudentInputs &input_ctx,
-                             std::span<const std::size_t> budgets,
-                             std::span<const SelectorWeights> weights) {
+core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
+                                            const StudentInputs &input_ctx,
+                                            std::span<const std::size_t> budgets,
+                                            std::span<const SelectorWeights> weights) {
     if (budgets.size() != db.size() || weights.size() != db.size())
         throw std::invalid_argument("select_points: one budget and weight set per trajectory");
-    core::KeptSets kept(db.size());
+    core::KeptPointsPerTrajectory kept(db.size());
     core::parallel_for(db.size(), [&](std::size_t i) {
         kept[i] = select_on_pool(db.trajectory(i), input_ctx.pools[i], budgets[i], weights[i],
                                  input_ctx.shape, input_ctx.range.uncov_boxes[i],
@@ -60,8 +61,10 @@ core::KeptSets select_points(const core::TrajectoryDb &db, const StudentInputs &
     return kept;
 }
 
-core::KeptSets select_points(const core::TrajectoryDb &db, const StudentInputs &input_ctx,
-                             std::span<const std::size_t> budgets, const SelectorWeights &weights) {
+core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
+                                            const StudentInputs &input_ctx,
+                                            std::span<const std::size_t> budgets,
+                                            const SelectorWeights &weights) {
     const std::vector<SelectorWeights> all(db.size(), weights);
     return select_points(db, input_ctx, budgets, all);
 }

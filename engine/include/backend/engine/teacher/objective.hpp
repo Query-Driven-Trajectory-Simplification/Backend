@@ -18,7 +18,7 @@ namespace teacher {
 // Slack when pruning by an upper bound, so rounding cannot drop a candidate that would tie
 inline constexpr double kBoundSlack = 1e-15;
 
-using core::KeptSets;
+using core::KeptPointsPerTrajectory;
 
 // A kept set's coordinates, owned. Views are made on demand, so copies and moves stay safe
 class PreparedTrajectory {
@@ -37,7 +37,7 @@ class PreparedTrajectory {
 
 class PreparedTrajectories {
   public:
-    PreparedTrajectories(const core::TrajectoryDb &db, const KeptSets &kept);
+    PreparedTrajectories(const core::TrajectoryDb &db, const KeptPointsPerTrajectory &kept);
     std::vector<core::TrajectoryView> views() const;
 
   private:
@@ -156,14 +156,14 @@ class Objective {
                              double beat = -std::numeric_limits<double>::infinity()) const;
 
     // Exact J_T, from the kept sets or from their metrics
-    double total(const KeptSets &kept) const;
+    double total(const KeptPointsPerTrajectory &kept) const;
     double total(const Terms &metrics) const;
     // simplification_bound of candidate against original i, with i's edge lengths cached
     double deviation(std::size_t i, const core::TrajectoryView &candidate) const;
     DeviationProfile deviation_profile(std::size_t i, const core::TrajectoryView &candidate) const;
 
     // Unscaled metrics
-    Terms metrics(const KeptSets &kept) const;
+    Terms metrics(const KeptPointsPerTrajectory &kept) const;
     const Terms &floors() const { return m_floor; }
     // Recall@k of the database kNN queries ranked on compressed, as in metrics
     double knn_recall(const core::TrajectoryDb &compressed) const;
@@ -354,7 +354,7 @@ class JoinState {
 // nearest others in state; unwatched trajectories are assumed to stay outside
 class KnnState {
   public:
-    KnnState(const Objective &objective, const KeptSets &state, std::size_t watch);
+    KnnState(const Objective &objective, const KeptPointsPerTrajectory &state, std::size_t watch);
 
     // Whether i's choice can change the metric
     bool watched(std::size_t i) const { return !m_watchers[i].empty(); }
