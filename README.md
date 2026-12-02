@@ -67,7 +67,9 @@ Results are printed to stdout.
 ### Config
 
 `data_path` is the only key without a default and must be set. Any other key can be left out,
-and it then falls back to its default. [engine/configs/geolife.json](engine/configs/geolife.json) sets every key.
+and it then falls back to its default. [engine/configs/geolife.json](engine/configs/geolife.json) and
+the files it includes set every key. `include` lists files, relative to the config, whose keys
+are added to it. A key may be set in only one file.
 
 | Key | Meaning |
 | --- | --- |
