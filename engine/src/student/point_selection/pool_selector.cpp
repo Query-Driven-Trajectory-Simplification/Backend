@@ -7,8 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
-#include <optional>
 
 namespace student {
 
@@ -16,35 +16,31 @@ namespace {
 
 using detail::SegmentScores;
 
-std::optional<std::vector<std::size_t>>
-trivial_selection(std::size_t traj_len, std::span<const std::size_t> pool, std::size_t budget) {
-    const std::size_t pool_size = pool.size();
+bool needs_search(std::size_t traj_len, std::size_t pool_size, std::size_t budget) {
+    bool valid_budget = budget > 2 && budget < traj_len;
+    bool valid_pool_size = pool_size > 2 && pool_size > budget;
+    return valid_budget && valid_pool_size;
+}
+
+std::vector<std::size_t> trivial_selection(std::size_t traj_len, std::span<const std::size_t> pool,
+                                           std::size_t budget) {
+
     if (budget >= traj_len) {
         std::vector<std::size_t> all_indices(traj_len);
-        for (std::size_t idx = 0; idx < traj_len; ++idx)
-            all_indices[idx] = idx;
+        std::ranges::iota(all_indices.begin(), all_indices.end(), std::size_t{0});
         return all_indices;
     }
-    budget = std::clamp(budget, std::size_t{2}, traj_len);
-    if (budget == 2 || pool_size <= 2)
+
+    if (budget <= 2 || pool.size() <= 2)
         return std::vector<std::size_t>{0, traj_len - 1};
-    if (budget >= pool_size) {
-        std::vector<std::size_t> kept_indices(pool.begin(), pool.end());
-        if (kept_indices.size() < budget) {
-            std::vector<std::uint8_t> is_used(traj_len, 0);
-            for (std::size_t idx : kept_indices)
-                is_used[idx] = 1;
-            for (std::size_t idx = 1; idx + 1 < traj_len && kept_indices.size() < budget; ++idx) {
-                if (!is_used[idx]) {
-                    is_used[idx] = 1;
-                    kept_indices.push_back(idx);
-                }
-            }
-            std::ranges::sort(kept_indices);
-        }
-        return kept_indices;
-    }
-    return std::nullopt;
+
+    // case: budget is larger than pool, moves all pool indices into kept, and then takes from original
+    std::vector<std::size_t> kept_indices(pool.begin(), pool.end());
+    for (std::size_t idx = 1; idx + 1 < traj_len && kept_indices.size() < budget; ++idx)
+        if (!std::ranges::binary_search(pool, idx))
+            kept_indices.push_back(idx);
+    std::ranges::sort(kept_indices);
+    return kept_indices;
 }
 
 struct SelectionState {
@@ -333,10 +329,14 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         const PreparedPool &prepared, std::size_t budget,
                                         const SelectorWeights &weights,
                                         const SelectorShape &shape) {
+
     const std::size_t traj_len = traj.size();
     const std::size_t pool_size = pool.size();
-    if (auto trivial = trivial_selection(traj_len, pool, budget))
-        return std::move(*trivial);
+
+    if (!needs_search(traj.size(), pool.size(), budget)) {
+        return trivial_selection(traj.size(), pool, budget);
+    }
+
     budget = std::clamp(budget, std::size_t{2}, traj_len);
 
     SelectionState state{traj,
@@ -368,8 +368,8 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         const SelectorWeights &weights, const SelectorShape &shape,
                                         std::span<const SampledRangeBox> uncov_boxes,
                                         double uncov_frac) {
-    if (auto trivial = trivial_selection(traj.size(), pool, budget))
-        return std::move(*trivial);
+    if (!needs_search(traj.size(), pool.size(), budget))
+        return trivial_selection(traj.size(), pool, budget);
     const auto prepared = prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
     return select_on_pool(traj, pool, prepared, budget, weights, shape);
 }
