@@ -266,30 +266,30 @@ std::vector<std::array<double, 3>> preset_grid() {
 void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
                 const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     std::filesystem::create_directories(args.out_dir);
-    const auto ctx =
-        student::build_context(db, config.range, pipeline::student_selector_shape(config));
+    const auto input_ctx =
+        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
 
     std::vector<std::uint32_t> lengths(db.size());
     for (std::size_t i = 0; i < db.size(); ++i)
         lengths[i] = static_cast<std::uint32_t>(db.trajectory(i).size());
-    write_raw(args.out_dir / "features.bin", ctx.features.values);
+    write_raw(args.out_dir / "features.bin", input_ctx.features.values);
     write_raw(args.out_dir / "lengths.bin", lengths);
 
     nlohmann::json meta{
         {"split", split_data.label},
         {"seed", seed},
-        {"num_trajs", ctx.features.num_trajs},
+        {"num_trajs", input_ctx.features.num_trajs},
         {"num_points", db.num_points()},
-        {"num_features", ctx.features.feature_names.size()},
-        {"feature_names", ctx.features.feature_names},
+        {"num_features", input_ctx.features.feature_names.size()},
+        {"feature_names", input_ctx.features.feature_names},
         {"shares", config.budget_shares},
         {"train_shares", config.student.train_shares},
-        {"range_index_ms", ctx.range_ms},
-        {"feature_ms", ctx.feature_ms},
+        {"range_index_ms", input_ctx.range_ms},
+        {"feature_ms", input_ctx.feature_ms},
     };
     std::ofstream(args.out_dir / "meta.json") << meta.dump(2) << '\n';
-    std::cerr << std::format("Exported {} trajs x {} feats\n", ctx.features.num_trajs,
-                             ctx.features.feature_names.size());
+    std::cerr << std::format("Exported {} trajs x {} feats\n", input_ctx.features.num_trajs,
+                             input_ctx.features.feature_names.size());
 
     std::vector<double> missing;
     for (double share : config.budget_shares)
@@ -334,8 +334,8 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
     std::filesystem::create_directories(args.out_dir);
     std::ofstream(args.out_dir / "presets.json") << nlohmann::json(presets).dump(2) << '\n';
 
-    const auto ctx =
-        student::build_context(db, config.range, pipeline::student_selector_shape(config));
+    const auto input_ctx =
+        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
     const auto workloads = load_teacher_workloads(db, config, split_data, seed);
     const teacher::Objective objective(db, workloads, pipeline::teacher_objective_config(config));
 
@@ -374,18 +374,19 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
                     scores[i * num_presets + p] = base[i * 2];
                 return;
             }
-            const bool need_prepare = budget < ctx.pools[i].size() && budget < traj.size();
+            const bool need_prepare = budget < input_ctx.pools[i].size() && budget < traj.size();
             const student::PreparedPool prepared =
                 need_prepare
-                    ? student::prepare_pool(traj, ctx.pools[i], ctx.shape, ctx.range.uncov_boxes[i],
-                                            ctx.range.uncov_frac[i])
+                    ? student::prepare_pool(traj, input_ctx.pools[i], input_ctx.shape,
+                                            input_ctx.range.uncov_boxes[i],
+                                            input_ctx.range.uncov_frac[i])
                     : student::PreparedPool{};
             std::vector<std::vector<std::size_t>> seen;
             std::vector<double> seen_score;
             for (std::size_t p = 0; p < num_presets; ++p) {
                 const student::SelectorWeights weights{presets[p][0], presets[p][1], presets[p][2]};
-                auto kept = student::select_on_pool(traj, ctx.pools[i], prepared, budget, weights,
-                                                    ctx.shape);
+                auto kept = student::select_on_pool(traj, input_ctx.pools[i], prepared, budget,
+                                                    weights, input_ctx.shape);
                 // Presets often agree; score each distinct kept set once
                 const auto same = std::ranges::find(seen, kept);
                 if (same != seen.end()) {
@@ -423,9 +424,9 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     const auto floor_db = core::materialize(db, core::endpoints_only(db));
     const auto floor_scores =
         evaluator::Evaluator(db, floor_db, test, config.where_at_scoring).evaluate().scores;
-    const auto ctx =
-        student::build_context(db, config.range, pipeline::student_selector_shape(config));
-    std::cerr << std::format("[eval] test workloads, floor and student context in {:.2f}s\n",
+    const auto input_ctx =
+        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
+    std::cerr << std::format("[eval] test workloads, floor and student inputs in {:.2f}s\n",
                              core::seconds_since(t_workloads));
 
     // Thresholds between the trained ones, which nothing trains on
@@ -497,7 +498,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     };
 
     std::size_t pool_points = 0;
-    for (const auto &p : ctx.pools)
+    for (const auto &p : input_ctx.pools)
         pool_points += p.size();
     const double pool_frac =
         static_cast<double>(pool_points) / static_cast<double>(db.num_points());
@@ -540,7 +541,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
 
         std::vector<std::pair<std::string, std::vector<std::size_t>>> budget_sets{{"EQ", equal}};
         if (model)
-            budget_sets.emplace_back("S1", student::predict_budgets(ctx, *model, total_budget));
+            budget_sets.emplace_back("S1",
+                                     student::predict_budgets(input_ctx, *model, total_budget));
         if (teacher_kept)
             budget_sets.emplace_back("TB", kept_sizes(*teacher_kept));
 
@@ -557,18 +559,18 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                                                  model->fixed_weights[2]};
             {
                 auto [kept, ms] =
-                    timed([&] { return student::select_points(db, ctx, budgets, fixed); });
+                    timed([&] { return student::select_points(db, input_ctx, budgets, fixed); });
                 report(name + "+SEL_FIXED", share, total_budget, kept, ms);
             }
             if (name == "S1") {
                 // The student through its own inference call; its time is all of inference
-                const auto out = student::simplify_database(db, ctx, total_budget, *model);
+                const auto out = student::simplify_database(db, input_ctx, total_budget, *model);
                 report("STUDENT", share, total_budget, out.kept,
-                       ctx.ms() + out.ml_ms + out.decode_ms);
+                       input_ctx.ms() + out.ml_ms + out.decode_ms);
             } else {
                 auto [kept, ms] = timed([&] {
-                    const auto weights = student::predict_weights(ctx, *model, budgets);
-                    return student::select_points(db, ctx, budgets, weights);
+                    const auto weights = student::predict_weights(input_ctx, *model, budgets);
+                    return student::select_points(db, input_ctx, budgets, weights);
                 });
                 report(name + "+SEL", share, total_budget, kept, ms);
             }
@@ -584,7 +586,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                 const auto &kept = (*teacher_kept)[i];
                 for (std::size_t k = 1; k + 1 < kept.size(); ++k) {
                     ++interior;
-                    interior_in_pool += std::ranges::binary_search(ctx.pools[i], kept[k]);
+                    interior_in_pool += std::ranges::binary_search(input_ctx.pools[i], kept[k]);
                 }
             }
             const double in_pool =

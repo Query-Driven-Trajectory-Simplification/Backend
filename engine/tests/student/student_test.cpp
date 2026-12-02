@@ -121,8 +121,9 @@ TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
     model.s2_layers.push_back({18, 2, false, std::vector<float>(36, 0.01f), {0.0f, 0.0f}, {}, {}});
 
     const std::size_t total_budget = db.size() * 2 + 60;
-    const auto ctx = student::build_context(db, range_shape(), student::SelectorShape{});
-    const auto result = student::simplify_database(db, ctx, total_budget, model);
+    const auto input_ctx =
+        student::build_student_inputs(db, range_shape(), student::SelectorShape{});
+    const auto result = student::simplify_database(db, input_ctx, total_budget, model);
     ASSERT_EQ(result.kept.size(), db.size());
     std::size_t total_kept = 0;
     for (std::size_t i = 0; i < db.size(); ++i) {
