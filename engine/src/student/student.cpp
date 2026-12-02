@@ -3,7 +3,7 @@
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/student/candidate_pool.hpp"
-#include "backend/engine/student/point_selection.hpp"
+#include "backend/engine/student/point_selection/point_selection.hpp"
 
 #include <chrono>
 

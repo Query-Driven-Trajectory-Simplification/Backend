@@ -1,4 +1,4 @@
-#include "backend/engine/student/segment_scores.hpp"
+#include "backend/engine/student/point_selection/segment_scores.hpp"
 
 #include "backend/engine/selection/distance_functions.hpp"
 

@@ -1,8 +1,8 @@
-#include "backend/engine/student/point_selection.hpp"
+#include "backend/engine/student/point_selection/point_selection.hpp"
 
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/student.hpp"
 
 #include <cstddef>
@@ -19,9 +19,9 @@ bool same_input_size(const core::TrajectoryDb &db, std::span<const std::size_t> 
     return budgets.size() == db.size() && weights.size() == db.size();
 }
 
-KeepPoints select_points_for_trajectory(std::size_t index,const core::TrajectoryDb &db,
-                                        const StudentInputs &input_ctx,
-                                        std::size_t budget, const SelectorWeights &weights) {
+KeepPoints select_points_for_trajectory(std::size_t index, const core::TrajectoryDb &db,
+                                        const StudentInputs &input_ctx, std::size_t budget,
+                                        const SelectorWeights &weights) {
     const auto &selection_pool = input_ctx.pools[index];
     const auto &uncovered_range_boxes = input_ctx.range.uncov_boxes[index];
     const double uncovered_range_fraction = input_ctx.range.uncov_frac[index];
@@ -44,7 +44,7 @@ core::KeptPointsPerTrajectory select_points(const core::TrajectoryDb &db,
 
     core::KeptPointsPerTrajectory kept(db.size());
     core::parallel_for(db.size(), [&](std::size_t i) {
-        kept[i] = select_points_for_trajectory(i, db, input_ctx,budgets[i], weights[i]);
+        kept[i] = select_points_for_trajectory(i, db, input_ctx, budgets[i], weights[i]);
     });
     return kept;
 }

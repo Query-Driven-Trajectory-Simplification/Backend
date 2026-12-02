@@ -1,7 +1,7 @@
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 
 #include "backend/engine/selection/distance_functions.hpp"
-#include "backend/engine/student/segment_scores.hpp"
+#include "backend/engine/student/point_selection/segment_scores.hpp"
 
 #include <algorithm>
 #include <array>

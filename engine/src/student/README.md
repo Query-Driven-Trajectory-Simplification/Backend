@@ -13,7 +13,7 @@ per-trajectory choice of points.
    through the water-filling (bisection, then an implicit-function step for the gradient) so the
    curves reproduce the teacher's budgets at every training share at once; other shares come from
    the same curves.
-2. **Points (Stage 2 + selector).** A selector (`pool_selector.cpp`) inserts points greedily
+2. **Points (Stage 2 + selector).** A selector (`point_selection/pool_selector.cpp`) inserts points greedily
    on a candidate pool by `w_geo * shape + w_wa * where-at + w_rng * range`, then polishes knots.
    An MLP picks the weights per trajectory as a mixture of presets. Picking a single preset, or
    adding RDP and SED as choices next to the presets, scored lower on the pseudo split.
@@ -48,7 +48,7 @@ Knobs:
 - `tau`: 0.003 (`TAU` in `train_student.py`), selected on pseudo split 1001 (the real query pool
   never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
 - Stage 1 training settings, the 15 features, the pool and sampler constants and the selector's
-  shape mix (the `k*` constants in `pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
+  shape mix (the `k*` constants in `point_selection/pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
   for insertion and `0.4 / 0.35 / 0.35 / 0.25` for the polish): set during development on pseudo
   split 1001. The shape mix matters: replacing it with the teacher's shape term cost about 0.04 J4.
 
@@ -90,11 +90,11 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `range_sampler` | Sampled range boxes and per-trajectory uncovered lists |
 | `features` | The 15 features |
 | `candidate_pool` | The pool the selector chooses from |
-| `pool_selector` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
-| `prepared_pool` | `prepare_pool`: arc lengths, where-at probes and the range coverage model |
-| `segment_scores` | `SegmentScores` of the segment between two knots (`detail`, internal) |
+| `point_selection/pool_selector` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
+| `point_selection/prepared_pool` | `prepare_pool`: arc lengths, where-at probes and the range coverage model |
+| `point_selection/segment_scores` | `SegmentScores` of the segment between two knots (`detail`, internal) |
 | `student_model` | Model file, both MLPs, water-filling |
 | `student` | `StudentInputs`, Stage 1 and Stage 2 predictions, and the full inference call |
-| `point_selection` | The selector applied to every trajectory (`select_points`) |
+| `point_selection/point_selection` | The selector applied to every trajectory (`select_points`) |
 | `apps/student_tool.cpp` | export, score-presets, eval |
 | `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |

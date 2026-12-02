@@ -1,7 +1,7 @@
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/student/candidate_pool.hpp"
 #include "backend/engine/student/features.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/range_sampler.hpp"
 #include "backend/engine/student/student.hpp"
 

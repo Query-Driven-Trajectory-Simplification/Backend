@@ -2,7 +2,7 @@
 
 #include "backend/engine/core/simplification.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/student.hpp"
 
 #include <cstddef>

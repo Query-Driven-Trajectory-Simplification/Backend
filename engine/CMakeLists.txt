@@ -52,11 +52,11 @@ add_library(engine
     src/student/candidate_pool.cpp
     src/student/range_sampler.cpp
     src/student/features.cpp
-    src/student/pool_selector.cpp
-    src/student/prepared_pool.cpp
-    src/student/segment_scores.cpp
+    src/student/point_selection/point_selection.cpp
+    src/student/point_selection/pool_selector.cpp
+    src/student/point_selection/prepared_pool.cpp
+    src/student/point_selection/segment_scores.cpp
     src/student/student_model.cpp
-    src/student/point_selection.cpp
     src/student/student.cpp
 )
 

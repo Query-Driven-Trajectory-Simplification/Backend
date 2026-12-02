@@ -4,7 +4,7 @@
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/query/range_query.hpp"
 #include "backend/engine/student/features.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/range_sampler.hpp"
 #include "backend/engine/student/student_model.hpp"
 
