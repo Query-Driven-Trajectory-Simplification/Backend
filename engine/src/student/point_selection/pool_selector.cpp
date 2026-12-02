@@ -1,6 +1,7 @@
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 
 #include "backend/engine/selection/distance_functions.hpp"
+#include "backend/engine/student/point_selection/point_selection.hpp"
 #include "backend/engine/student/point_selection/segment_scores.hpp"
 
 #include <algorithm>
@@ -12,15 +13,6 @@
 namespace student {
 
 namespace {
-
-// The shape term's scales and mixes, set during development on pseudo split 1001. Insertion
-// scores the gain of one new point, the polish the state of the two segments a knot bounds
-constexpr double kDeviationScaleM = 150.0;
-constexpr double kAreaScaleM = 35.0;
-constexpr double kInsertDeviation = 0.50, kInsertArea = 0.30, kInsertMaxDrop = 0.20,
-                 kInsertArc = 0.40;
-constexpr double kPolishArc = 0.40, kPolishArea = 0.35, kPolishSegmentMax = 0.35,
-                 kPolishGlobalMax = 0.25;
 
 using detail::SegmentScores;
 
