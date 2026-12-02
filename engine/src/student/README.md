@@ -91,7 +91,8 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `features` | The 15 features |
 | `candidate_pool` | The pool the selector chooses from |
 | `pool_selector` | The selector |
-| `student_model` | Model file, both MLPs, water-filling |
+| `student_model` | Model file and both MLPs |
+| `water_filling` | Stage 1 budgets from the curves: one price, then whole points |
 | `student` | `Context` and the inference steps |
 | `apps/student_tool.cpp` | export, score-presets, eval |
 | `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |

@@ -54,6 +54,7 @@ add_library(engine
     src/student/features.cpp
     src/student/pool_selector.cpp
     src/student/student_model.cpp
+    src/student/water_filling.cpp
     src/student/student.cpp
 )
 

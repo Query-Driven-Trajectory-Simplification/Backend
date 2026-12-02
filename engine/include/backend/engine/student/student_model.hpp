@@ -12,22 +12,13 @@
 
 namespace student {
 
-// Model file header
 inline constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
 inline constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
 
-// MLP. Both match PyTorch's defaults, which train_student.py uses
-inline constexpr double kLayerNormEps = 1e-5;        // nn.LayerNorm eps
-inline constexpr double kSoftplusLinearAbove = 20.0; // F.softplus threshold: above it, x itself
-
-// Stage 1 curves and water-filling. Each must match train_student.py, or training and inference
-// compute different budgets
-inline constexpr double kMinCurveDrop = 1e-2;     // added to every softplus drop between anchors
-inline constexpr double kTailSlopeGuard = 1e-3;   // keeps the tail's division away from 0
-inline constexpr double kMaxTailLog = 4.0;        // tail past the last anchor, in log budget
-inline constexpr double kEtaSearchBelow = 15.0;   // bisection starts this far below the curves
-inline constexpr double kEtaSearchAbove = 2.0;    // and this far above
-inline constexpr int kBisectionSteps = 44;
+// These match PyTorch's defaults and train_student.py
+inline constexpr double kLayerNormEps = 1e-5;
+inline constexpr double kSoftplusLinearAbove = 20.0;
+inline constexpr double kMinCurveDrop = 1e-2;
 
 struct MlpLayer {
     std::uint32_t in_dim = 0;
@@ -60,13 +51,6 @@ StudentModel load_model(const std::filesystem::path &path);
 // Stage 1 MLP: row-major [N x num_anchors] decreasing log-marginal curves
 std::vector<double> predict_marginal_curves(const StudentModel &model,
                                             const TrajectoryFeatureTable &feats);
-
-// Water-filling at one price, then whole points by marginal value: sum(b_i) == total_budget,
-// min(2, n_i) <= b_i <= n_i
-std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal_curves,
-                                                std::span<const std::size_t> lengths,
-                                                std::size_t total_budget,
-                                                std::span<const float> log_anchors);
 
 // Stage 2 MLP: per-trajectory (w_geo, w_wa, w_rng), a log-space mixture of the presets
 std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,

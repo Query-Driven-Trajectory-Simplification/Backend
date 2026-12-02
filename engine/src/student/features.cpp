@@ -5,7 +5,6 @@
 #include "backend/engine/student/candidate_pool.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -13,7 +12,6 @@
 #include <queue>
 #include <span>
 #include <stdexcept>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -21,9 +19,14 @@ namespace student {
 
 namespace {
 
-// Fast top-down PED or SED probe up to budget = 8: O(n log 8).
-// Returns (max_err_at_budget_2, max_err_at_budget_8).
-std::pair<double, double> probe_error_at_2_and_8(const core::TrajectoryView &traj, bool use_sed) {
+enum class ErrorMeasure {
+    Rdp, // closest distance to the line
+    Sed, // distance to the line's position at the point's time
+};
+
+// Largest error with 2 and with 8 points kept, by top-down RDP splitting
+std::pair<double, double> probe_error_at_2_and_8(const core::TrajectoryView &traj,
+                                                 ErrorMeasure measure) {
     const std::size_t num_pts = traj.size();
     if (num_pts <= 2)
         return {0.0, 0.0};
@@ -38,31 +41,26 @@ std::pair<double, double> probe_error_at_2_and_8(const core::TrajectoryView &tra
 
     auto eval_segment = [&](std::size_t start_idx, std::size_t end_idx) {
         Segment seg{0.0, start_idx + 1, start_idx, end_idx};
-        if (use_sed) {
-            const double t_start = static_cast<double>(traj.t[start_idx]);
-            const double dt = static_cast<double>(traj.t[end_idx]) - t_start;
-            const double inv_dt = dt > 0.0 ? 1.0 / dt : 0.0;
-            const double x_start = traj.x[start_idx], y_start = traj.y[start_idx];
-            const double seg_dx = traj.x[end_idx] - x_start, seg_dy = traj.y[end_idx] - y_start;
-            for (std::size_t pt_idx = start_idx + 1; pt_idx < end_idx; ++pt_idx) {
+        const double t_start = static_cast<double>(traj.t[start_idx]);
+        const double dt = static_cast<double>(traj.t[end_idx]) - t_start;
+        const double inv_dt = dt > 0.0 ? 1.0 / dt : 0.0;
+        const double x_start = traj.x[start_idx], y_start = traj.y[start_idx];
+        const double seg_dx = traj.x[end_idx] - x_start, seg_dy = traj.y[end_idx] - y_start;
+        for (std::size_t pt_idx = start_idx + 1; pt_idx < end_idx; ++pt_idx) {
+            double err_sq;
+            if (measure == ErrorMeasure::Sed) {
                 const double frac = (static_cast<double>(traj.t[pt_idx]) - t_start) * inv_dt;
                 const double dx = x_start + frac * seg_dx - traj.x[pt_idx];
                 const double dy = y_start + frac * seg_dy - traj.y[pt_idx];
-                const double err_sq = dx * dx + dy * dy;
-                if (err_sq > seg.max_err_sq) {
-                    seg.max_err_sq = err_sq;
-                    seg.furthest_idx = pt_idx;
-                }
+                err_sq = dx * dx + dy * dy;
+            } else {
+                err_sq = selection::distance::squared_segment_distance(
+                    traj.x[pt_idx], traj.y[pt_idx], x_start, y_start, traj.x[end_idx],
+                    traj.y[end_idx]);
             }
-        } else {
-            for (std::size_t pt_idx = start_idx + 1; pt_idx < end_idx; ++pt_idx) {
-                const double err_sq = selection::distance::squared_segment_distance(
-                    traj.x[pt_idx], traj.y[pt_idx], traj.x[start_idx], traj.y[start_idx],
-                    traj.x[end_idx], traj.y[end_idx]);
-                if (err_sq > seg.max_err_sq) {
-                    seg.max_err_sq = err_sq;
-                    seg.furthest_idx = pt_idx;
-                }
+            if (err_sq > seg.max_err_sq) {
+                seg.max_err_sq = err_sq;
+                seg.furthest_idx = pt_idx;
             }
         }
         return seg;
@@ -71,43 +69,36 @@ std::pair<double, double> probe_error_at_2_and_8(const core::TrajectoryView &tra
     std::priority_queue<Segment> heap;
     heap.push(eval_segment(0, num_pts - 1));
     const double err_at_2 = std::sqrt(heap.top().max_err_sq);
+    if (num_pts <= 8)
+        return {err_at_2, 0.0};
 
-    const std::size_t max_budget = std::min<std::size_t>(num_pts, 8);
-    double err_at_8 = err_at_2;
-    for (std::size_t budget = 3; budget <= max_budget; ++budget) {
-        if (heap.empty()) {
-            err_at_8 = 0.0;
-            break;
-        }
+    // 6 more points, each splitting the worst segment at its worst point
+    for (int added = 0; added < 6; ++added) {
         const Segment worst = heap.top();
         heap.pop();
         if (worst.furthest_idx - worst.start_idx >= 2)
             heap.push(eval_segment(worst.start_idx, worst.furthest_idx));
         if (worst.end_idx - worst.furthest_idx >= 2)
             heap.push(eval_segment(worst.furthest_idx, worst.end_idx));
-        err_at_8 = heap.empty() ? 0.0 : std::sqrt(heap.top().max_err_sq);
     }
-    return {err_at_2, num_pts <= 8 ? 0.0 : err_at_8};
+    return {err_at_2, std::sqrt(heap.top().max_err_sq)};
 }
 
 ArcSignature5 compute_arc_signature5(const core::TrajectoryView &traj,
                                      std::span<const double> arc_length) {
     ArcSignature5 sig;
-    const std::size_t num_pts = traj.size();
     const double total_arc = arc_length.back();
-    const std::size_t num_samples = sig.x.size(); // 5: shares 0, 0.25, 0.5, 0.75, 1
+    const std::size_t num_samples = sig.x.size();
     for (std::size_t sample_idx = 0; sample_idx < num_samples; ++sample_idx) {
         const double share =
             static_cast<double>(sample_idx) / static_cast<double>(num_samples - 1);
         const double target_arc = total_arc * share;
 
-        // The first point at or past target_arc; the target lies between before and after.
-        // Always found: the last share is exactly 1, so target_arc never passes the end
+        // The last share is exactly 1, so target_arc never passes the end
         auto it = std::lower_bound(arc_length.begin(), arc_length.end(), target_arc);
         const std::size_t after = static_cast<std::size_t>(it - arc_length.begin());
-        assert(after < num_pts);
+        assert(after < traj.size());
 
-        // At the start there is no point before to interpolate from: the start point
         if (after == 0) {
             sig.x[sample_idx] = traj.x[0];
             sig.y[sample_idx] = traj.y[0];
@@ -127,12 +118,14 @@ inline std::uint64_t pack_grid2d(std::int32_t gx, std::int32_t gy) {
            static_cast<std::uint64_t>(static_cast<std::uint32_t>(gy));
 }
 
-inline std::uint64_t grid_key(double x, double y, double cell_m) {
-    return pack_grid2d(static_cast<std::int32_t>(std::floor(x / cell_m)),
-                       static_cast<std::int32_t>(std::floor(y / cell_m)));
+inline std::int32_t cell_index(double coord, double cell_m) {
+    return static_cast<std::int32_t>(std::floor(coord / cell_m));
 }
 
-// Distinct 1 km grid cells the trajectory's points fall in
+inline std::uint64_t grid_key(double x, double y, double cell_m) {
+    return pack_grid2d(cell_index(x, cell_m), cell_index(y, cell_m));
+}
+
 std::size_t count_cells_1km(const core::TrajectoryView &traj) {
     std::unordered_set<std::uint64_t> cells;
     cells.reserve(16);
@@ -141,8 +134,8 @@ std::size_t count_cells_1km(const core::TrajectoryView &traj) {
     return cells.size();
 }
 
-// Endpoints only, each point matched to the spot at the same share of route length on the
-// start-end segment: the largest distance between them. 0 with 2 points or no length
+// Endpoints only: largest distance from a point to the spot at the same share of route length
+// on the start-end line
 double arc_sync_error_at_2(const core::TrajectoryView &traj, std::span<const double> arc_length) {
     const double total_arc = arc_length.back();
     if (traj.size() <= 2 || total_arc <= 0.0)
@@ -184,8 +177,7 @@ NeighbourStats neighbour_stats(std::size_t traj_idx, std::span<const ArcSignatur
     NeighbourStats stats;
     const auto &sig_i = signatures[traj_idx];
 
-    // The 10 smallest full distances seen, sorted
-    std::array<double, 10> top10;
+    std::array<double, 10> top10; // sorted
     top10.fill(std::numeric_limits<double>::infinity());
     auto insert_top10 = [&](double dist) {
         if (dist >= top10.back())
@@ -195,10 +187,9 @@ NeighbourStats neighbour_stats(std::size_t traj_idx, std::span<const ArcSignatur
             std::swap(top10[k], top10[k - 1]);
     };
 
-    // Every trajectory starting in the 3x3 cells around this one's start
     auto scan = [&](const StartGrid &grid, double cell_m, bool count_near) {
-        const auto gx = static_cast<std::int32_t>(std::floor(sig_i.x[0] / cell_m));
-        const auto gy = static_cast<std::int32_t>(std::floor(sig_i.y[0] / cell_m));
+        const std::int32_t gx = cell_index(sig_i.x[0], cell_m);
+        const std::int32_t gy = cell_index(sig_i.y[0], cell_m);
         for (int dx = -1; dx <= 1; ++dx) {
             for (int dy = -1; dy <= 1; ++dy) {
                 const auto it = grid.find(pack_grid2d(gx + dx, gy + dy));
@@ -218,8 +209,7 @@ NeighbourStats neighbour_stats(std::size_t traj_idx, std::span<const ArcSignatur
         }
     };
 
-    // The fine cells reach at least 500 m in every direction, so every neighbour within 200 m
-    // is counted there. Fewer than 10 found: search the coarse cells again for the distances
+    // Fine cells reach at least 500 m, so every neighbour within 200 m is counted there
     scan(fine_grid, kFineCellM, true);
     if (!std::isfinite(top10.back())) {
         top10.fill(std::numeric_limits<double>::infinity());
@@ -237,19 +227,10 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
     const std::size_t num_trajs = db.size();
     TrajectoryFeatureTable table;
     table.num_trajs = num_trajs;
+    table.feature_names.assign(kFeatureNames.begin(), kFeatureNames.end());
+    table.values.assign(num_trajs * kNumFeatures, 0.0f);
 
-    table.feature_names = {
-        "log_n",         "log_arc",       "log_cells_1km", "log_rdp_err_2",    "log_rdp_err_8",
-        "log_sed_err_2", "log_sed_err_8", "log_arc_err_2", "log_sig5_cnt_200", "log_ep_cnt_200",
-        "log_sig5_d1",   "log_sig5_d10",  "log_rng_uncov", "log_rng_boxes",    "rng_ep_frac",
-    };
-
-    const std::size_t num_features = table.feature_names.size();
-    table.values.assign(num_trajs * num_features, 0.0f);
-
-    // Pass 1, per trajectory: route length (feature 2), arc-sync error (feature 8) and the 5-point
-    // signature (input to features 9-12). All three need the cumulative route length, computed
-    // once here. Every signature must exist before the neighbour search in pass 3
+    // Pass 1: features 2 and 8, and the signatures every trajectory needs in pass 3
     std::vector<double> total_arcs(num_trajs, 0.0);
     std::vector<double> arc_err_2(num_trajs, 0.0);
     std::vector<ArcSignature5> signatures(num_trajs);
@@ -261,25 +242,23 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         signatures[traj_idx] = compute_arc_signature5(traj, arc_length);
     });
 
-    // Pass 2: start-point grids for the neighbour search (features 9-12)
+    // Pass 2: start grids for the neighbour search
     const StartGrid fine_grid = build_start_grid(signatures, kFineCellM);
     const StartGrid coarse_grid = build_start_grid(signatures, kCoarseCellM);
 
-    // Pass 3: one row per trajectory, in the order of feature_names. Computes the rest (1, 3-7,
-    // 9-12, 13-15) and writes all 15
+    // Pass 3: the rest, and all 15 written in the order of kFeatureNames
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
         const auto traj = db.trajectory(traj_idx);
-        const auto [rdp_err_2, rdp_err_8] = probe_error_at_2_and_8(traj, false);
-        const auto [sed_err_2, sed_err_8] = probe_error_at_2_and_8(traj, true);
+        const auto [rdp_err_2, rdp_err_8] = probe_error_at_2_and_8(traj, ErrorMeasure::Rdp);
+        const auto [sed_err_2, sed_err_8] = probe_error_at_2_and_8(traj, ErrorMeasure::Sed);
         const auto neighbours = neighbour_stats(traj_idx, signatures, fine_grid, coarse_grid);
 
-        float *feature_row = table.values.data() + traj_idx * num_features;
+        float *feature_row = table.values.data() + traj_idx * kNumFeatures;
         std::size_t col = 0;
         auto push_feature = [&](double val) {
             feature_row[col++] = std::isfinite(val) ? static_cast<float>(val) : 0.0f;
         };
 
-        // The trajectory alone
         push_feature(std::log(static_cast<double>(std::max<std::size_t>(1, traj.size()))));
         push_feature(std::log1p(total_arcs[traj_idx]));
         push_feature(std::log1p(static_cast<double>(count_cells_1km(traj))));
@@ -289,13 +268,11 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
         push_feature(std::log1p(sed_err_8));
         push_feature(std::log1p(arc_err_2[traj_idx]));
 
-        // Its neighbours in the database
         push_feature(std::log1p(static_cast<double>(neighbours.route_count)));
         push_feature(std::log1p(static_cast<double>(neighbours.endpoint_count)));
         push_feature(std::log1p(neighbours.nearest_m));
         push_feature(std::log1p(neighbours.tenth_nearest_m));
 
-        // Sampled range boxes, already scaled by N / valid boxes
         if (range_idx != nullptr && range_idx->valid_boxes > 0) {
             const double uncovered_weight = range_idx->uncov_weight[traj_idx];
             const double endpoint_weight = range_idx->ep_weight[traj_idx];
@@ -309,10 +286,9 @@ TrajectoryFeatureTable extract_trajectory_features(const core::TrajectoryDb &db,
             push_feature(0.0);
         }
 
-        // Names and values are matched by position only
-        if (col != num_features)
+        if (col != kNumFeatures)
             throw std::logic_error("extract_trajectory_features: pushed values do not match "
-                                   "feature_names");
+                                   "kFeatureNames");
     });
 
     return table;
