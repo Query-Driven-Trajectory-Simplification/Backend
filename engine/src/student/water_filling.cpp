@@ -24,8 +24,8 @@ std::vector<double> compute_anchor_steps(std::span<const float> log_anchors) {
     return anchor_steps;
 }
 
-// Continuous budget b_i(eta) obtained by inverting piecewise-linear log-marginal curve at level
-// eta
+// The budget, with decimals, where the curve falls to eta. Each frac is the share of a piece
+// between two anchors that lies above eta
 double continuous_budget_for_curve(std::span<const double> curve, std::size_t traj_len, double eta,
                                    std::span<const float> log_anchors,
                                    std::span<const double> anchor_steps) {
@@ -36,11 +36,14 @@ double continuous_budget_for_curve(std::span<const double> curve, std::size_t tr
             (curve[anchor_idx] - eta) / (curve[anchor_idx] - curve[anchor_idx + 1]), 0.0, 1.0);
         log_budget += frac * anchor_steps[anchor_idx];
     }
-    const double last_slope =
-        (curve[num_anchors - 2] - curve[num_anchors - 1]) / anchor_steps.back();
-    const double tail = std::clamp((curve[num_anchors - 1] - eta) / (last_slope + kTailSlopeGuard),
-                                   0.0, kMaxTailLog);
-    return std::clamp(std::exp(log_budget + tail), static_cast<double>(min_budget(traj_len)),
+    // Still above eta at the last anchor: continue the curve with the slope of its last piece
+    const double last_value = curve.back();
+    const double last_slope = (curve[num_anchors - 2] - last_value) / anchor_steps.back();
+    const double tail =
+        std::clamp((last_value - eta) / (last_slope + kTailSlopeGuard), 0.0, kMaxTailLog);
+
+    const double budget = std::exp(log_budget + tail);
+    return std::clamp(budget, static_cast<double>(min_budget(traj_len)),
                       static_cast<double>(traj_len));
 }
 
@@ -113,7 +116,8 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
         return curve[anchor_idx] + frac * (curve[anchor_idx + 1] - curve[anchor_idx]);
     };
 
-    // Fix the rounding: add the most valuable next points, or remove the least valuable last ones
+    // Rounding down leaves the sum at or below total_budget: give the missing points to the
+    // trajectories whose next point is worth most
     struct Candidate {
         double value;
         std::size_t traj_idx;
@@ -137,22 +141,7 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
             budgets[candidates[k].traj_idx] += 1;
         current_sum += num_add;
     }
-    while (current_sum > total_budget) {
-        candidates.clear();
-        for (std::size_t traj_idx = 0; traj_idx < num_trajs; ++traj_idx)
-            if (budgets[traj_idx] > min_budget(lengths[traj_idx]))
-                candidates.push_back({marginal_value_at(traj_idx, budgets[traj_idx]), traj_idx});
-        const std::size_t num_remove = std::min(current_sum - total_budget, candidates.size());
-        if (num_remove == 0)
-            break;
-        std::nth_element(
-            candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(num_remove),
-            candidates.end(),
-            [](const Candidate &lhs, const Candidate &rhs) { return lhs.value < rhs.value; });
-        for (std::size_t k = 0; k < num_remove; ++k)
-            budgets[candidates[k].traj_idx] -= 1;
-        current_sum -= num_remove;
-    }
+    // Fails only for a total below the minimum budgets or above all points
     if (current_sum != total_budget)
         throw std::runtime_error("discrete_water_filling could not satisfy total_budget");
     return budgets;

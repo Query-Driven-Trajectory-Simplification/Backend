@@ -6,7 +6,7 @@
 
 namespace student {
 
-// Must match train_student.py (eval_continuous_budget, differentiable_water_filling)
+// Must match student/stage1.py (eval_continuous_budget, differentiable_water_filling)
 inline constexpr double kTailSlopeGuard = 1e-3;
 inline constexpr double kMaxTailLog = 4.0;
 inline constexpr double kEtaSearchBelow = 15.0;

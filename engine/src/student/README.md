@@ -45,7 +45,7 @@ Knobs:
 - `student.rb_passes` (2): the selector's knot-polish passes; its where-at probes per trajectory
   follow `where_at.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
   nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
-- `tau`: 0.003 (`TAU` in `train_student.py`), selected on pseudo split 1001 (the real query pool
+- `tau`: 0.003 (`TAU` in `student/stage2.py`), selected on pseudo split 1001 (the real query pool
   never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
 - Stage 1 training settings, the 15 features, the pool and sampler constants and the selector's
   shape mix (the `k*` constants in `pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
@@ -95,4 +95,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `water_filling` | Stage 1 budgets from the curves: one price, then whole points |
 | `student` | `Context` and the inference steps |
 | `apps/student_tool.cpp` | export, score-presets, eval |
-| `student/train_student.py`, `student/run_full_benchmark.py` | Training and the benchmark |
+| `student/train_student.py` | Training: loads the export, runs both stages, writes the model |
+| `student/stage1.py`, `student/stage2.py` | Each stage's network and training |
+| `student/model_file.py`, `student/common.py` | The model file; what both stages use |
+| `student/run_full_benchmark.py` | The benchmark |

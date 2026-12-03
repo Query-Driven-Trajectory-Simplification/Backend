@@ -12,10 +12,11 @@
 
 namespace student {
 
+// Must match MODEL_MAGIC and MODEL_VERSION in student/model_file.py
 inline constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
 inline constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
 
-// These match PyTorch's defaults and train_student.py
+// These match PyTorch's defaults and student/stage1.py
 inline constexpr double kLayerNormEps = 1e-5;
 inline constexpr double kSoftplusLinearAbove = 20.0;
 inline constexpr double kMinCurveDrop = 1e-2;
@@ -45,7 +46,7 @@ struct StudentModel {
     std::array<float, 3> fixed_weights{1.0f, 1.0f, 1.0f};
 };
 
-// Load a single-file binary Student model exported by student/train_student.py.
+// Load a single-file binary Student model written by student/model_file.py
 StudentModel load_model(const std::filesystem::path &path);
 
 // Stage 1 MLP: row-major [N x num_anchors] decreasing log-marginal curves
