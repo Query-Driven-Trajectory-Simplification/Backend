@@ -156,6 +156,26 @@ RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::
     return arc_info;
 }
 
+WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,
+                                    std::span<const std::size_t> pool, const SelectorShape &shape) {
+    WhereAtProbes where_at;
+    where_at.points = build_probes(traj, shape.max_gap_seconds, shape.probes);
+    const std::size_t probe_count = where_at.points.size();
+    where_at.weight_each = probe_count == 0 ? 0.0 : 1.0 / static_cast<double>(probe_count);
+
+    where_at.first_at_or_after.resize(pool.size());
+    std::size_t probe_idx = 0;
+    for (std::size_t i = 0; i < pool.size(); ++i) {
+        const double candidate_t = static_cast<double>(traj.t[pool[i]]);
+        while (probe_idx < probe_count && where_at.points[probe_idx].t < candidate_t)
+            ++probe_idx;
+        where_at.first_at_or_after[i] = probe_idx;
+    }
+    const std::size_t past_last_probe = probe_count;
+    where_at.first_at_or_after.back() = past_last_probe;
+    return where_at;
+}
+
 RangeCoverage range_coverage(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
                              std::span<const SampledRangeBox> uncovered_boxes,
                              double uncovered_fraction) {
@@ -178,31 +198,8 @@ PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const
         return scoring_inputs;
 
     scoring_inputs.arc = build_route_arc(traj, pool);
+    scoring_inputs.where_at = build_where_at_probes(traj, pool, shape);
     scoring_inputs.range = range_coverage(traj, pool, uncov_boxes, uncov_frac);
-
-    // where at
-    scoring_inputs.where_at.points = build_probes(traj, shape.max_gap_seconds, shape.probes);
-    if (scoring_inputs.where_at.points.empty()) {
-        scoring_inputs.where_at.weight_each = 0;
-    } else {
-        scoring_inputs.where_at.weight_each =
-            1.0 / static_cast<double>(scoring_inputs.where_at.points.size());
-    }
-    scoring_inputs.where_at.first_at_or_after.assign(pool_size,
-                                                     scoring_inputs.where_at.points.size());
-
-    // find the first probe index that has probe.t>= cand.t, last candidate gets the last probe so
-    // all probes are covered
-    std::size_t probe_idx = 0;
-    const std::size_t probe_list_size = scoring_inputs.where_at.points.size();
-    for (std::size_t i = 0; i < pool_size; i++) {
-        const double cand_t = static_cast<double>(traj.t[pool[i]]);
-        while (probe_idx < probe_list_size && scoring_inputs.where_at.points[probe_idx].t < cand_t)
-            ++probe_idx;
-        scoring_inputs.where_at.first_at_or_after[i] = probe_idx;
-    }
-    scoring_inputs.where_at.first_at_or_after[pool_size - 1] = probe_list_size;
-
     return scoring_inputs;
 }
 
