@@ -1,15 +1,19 @@
+#include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 
 #include "backend/engine/student/candidate_pool.hpp"
+#include "backend/engine/student/range_sampler.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace student {
 
 namespace {
 
-using Probe = PreparedPool::Probe;
+using Probe = TimedPoint;
 
 std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
                                 std::size_t count) {
@@ -55,9 +59,10 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
                 dt > 0.0
                     ? std::clamp((probe_t - static_cast<double>(traj.t[pt_idx - 1])) / dt, 0.0, 1.0)
                     : 0.0;
-            probes.push_back({probe_t,
-                              traj.x[pt_idx - 1] + frac * (traj.x[pt_idx] - traj.x[pt_idx - 1]),
-                              traj.y[pt_idx - 1] + frac * (traj.y[pt_idx] - traj.y[pt_idx - 1])});
+            probes.push_back(
+                {.x = traj.x[pt_idx - 1] + frac * (traj.x[pt_idx] - traj.x[pt_idx - 1]),
+                 .y = traj.y[pt_idx - 1] + frac * (traj.y[pt_idx] - traj.y[pt_idx - 1]),
+                 .t = probe_t});
         }
         return probes;
     }
@@ -76,8 +81,9 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
         const double frac =
             dt > 0.0 ? std::clamp((target_duration - prev_duration) / dt, 0.0, 1.0) : 0.0;
         const double probe_t = static_cast<double>(traj.t[pt_idx]) + frac * dt;
-        probes.push_back({probe_t, traj.x[pt_idx] + frac * (traj.x[pt_idx + 1] - traj.x[pt_idx]),
-                          traj.y[pt_idx] + frac * (traj.y[pt_idx + 1] - traj.y[pt_idx])});
+        probes.push_back({.x = traj.x[pt_idx] + frac * (traj.x[pt_idx + 1] - traj.x[pt_idx]),
+                          .y = traj.y[pt_idx] + frac * (traj.y[pt_idx + 1] - traj.y[pt_idx]),
+                          .t = probe_t});
     }
     return probes;
 }
@@ -131,41 +137,73 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
     return model;
 }
 
-} // namespace
+RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::size_t> pool) {
 
-PreparedPool prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                          const SelectorShape &shape, std::span<const SampledRangeBox> uncov_boxes,
-                          double uncov_frac) {
-    PreparedPool prepared;
-    const std::size_t pool_size = pool.size();
-    if (pool_size == 0)
-        return prepared;
+    std::vector<double> cumulative_arc = compute_arc_length(traj);
+    std::vector<double> cumulative_arc_at_point;
+    cumulative_arc_at_point.reserve(pool.size());
 
-    const auto full_arc = compute_arc_length(traj);
-    prepared.arc_pool.resize(pool_size);
-    for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos)
-        prepared.arc_pool[pool_pos] = full_arc[pool[pool_pos]];
-    prepared.inv_total_arc = 1.0 / std::max(1.0, prepared.arc_pool.back());
-
-    prepared.probes = build_probes(traj, shape.max_gap_seconds, shape.probes);
-    prepared.inv_probes =
-        prepared.probes.empty() ? 0.0 : 1.0 / static_cast<double>(prepared.probes.size());
-    prepared.probe_start.assign(pool_size, prepared.probes.size());
-    {
-        std::size_t probe_idx = 0;
-        for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos) {
-            const double cand_t = static_cast<double>(traj.t[pool[pool_pos]]);
-            while (probe_idx < prepared.probes.size() && prepared.probes[probe_idx].t < cand_t)
-                ++probe_idx;
-            prepared.probe_start[pool_pos] = probe_idx;
-        }
-        prepared.probe_start[pool_size - 1] = prepared.probes.size();
+    for (std::size_t idx : pool) {
+        cumulative_arc_at_point.push_back(cumulative_arc[idx]);
     }
 
-    auto range_model = build_range_model(traj, pool, uncov_boxes, uncov_frac);
-    prepared.unit_weights = std::move(range_model.unit_weights);
-    prepared.candidate_covers = std::move(range_model.candidate_covers);
-    return prepared;
+    double full_arc_length = cumulative_arc_at_point.back();
+    full_arc_length = std::max(1.0, full_arc_length);
+    double inverse_arc_length = 1 / full_arc_length;
+
+    RouteArc arc_info = {.metres_at = cumulative_arc_at_point, .inv_length = inverse_arc_length};
+
+    return arc_info;
+}
+
+RangeCoverage range_coverage(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                             std::span<const SampledRangeBox> uncovered_boxes,
+                             double uncovered_fraction) {
+    RangeCoverageModel range_model = build_range_model(traj, pool, uncovered_boxes, uncovered_fraction);
+    std::vector<double> box_weights = std::move(range_model.unit_weights);
+    auto boxes_covered = std::move(range_model.candidate_covers);
+
+    RangeCoverage coverage = {.box_weight = std::move(box_weights),.boxes_covered_by = boxes_covered};
+    return coverage;
+}
+
+} // namespace
+
+PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                               const SelectorShape &shape,
+                               std::span<const SampledRangeBox> uncov_boxes, double uncov_frac) {
+    PoolScoringInputs scoring_inputs;
+    const std::size_t pool_size = pool.size();
+    if (pool_size == 0)
+        return scoring_inputs;
+
+    scoring_inputs.arc = build_route_arc(traj, pool);
+    scoring_inputs.range = range_coverage(traj, pool, uncov_boxes, uncov_frac);
+
+    // where at
+    scoring_inputs.where_at.points = build_probes(traj, shape.max_gap_seconds, shape.probes);
+    if (scoring_inputs.where_at.points.empty()) {
+        scoring_inputs.where_at.weight_each = 0;
+    } else {
+        scoring_inputs.where_at.weight_each =
+            1.0 / static_cast<double>(scoring_inputs.where_at.points.size());
+    }
+    scoring_inputs.where_at.first_at_or_after.assign(pool_size,
+                                                     scoring_inputs.where_at.points.size());
+
+    // find the first probe index that has probe.t>= cand.t, last candidate gets the last probe so
+    // all probes are covered
+    std::size_t probe_idx = 0;
+    const std::size_t probe_list_size = scoring_inputs.where_at.points.size();
+    for (std::size_t i = 0; i < pool_size; i++) {
+        const double cand_t = static_cast<double>(traj.t[pool[i]]);
+        while (probe_idx < probe_list_size && scoring_inputs.where_at.points[probe_idx].t < cand_t)
+            ++probe_idx;
+        scoring_inputs.where_at.first_at_or_after[i] = probe_idx;
+    }
+    scoring_inputs.where_at.first_at_or_after[pool_size - 1] = probe_list_size;
+
+    return scoring_inputs;
 }
 
 } // namespace student

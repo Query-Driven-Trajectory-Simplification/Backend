@@ -20,7 +20,7 @@ inline double ramp_unit(double dist_m, const SelectorShape &shape) {
 
 SegmentScores
 eval_segment_scores(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                    std::span<const double> arc_pool, std::span<const PreparedPool::Probe> probes,
+                    std::span<const double> arc_pool, std::span<const TimedPoint> probes,
                     std::span<const std::size_t> probe_start_of_cand, const SelectorShape &shape,
                     std::size_t start_pos, std::size_t end_pos) {
     SegmentScores scores;

@@ -46,29 +46,29 @@ std::vector<std::size_t> trivial_selection(std::size_t traj_len, std::span<const
 struct SelectionState {
     const core::TrajectoryView &traj;
     std::span<const std::size_t> pool;
-    const PreparedPool &prepared;
+    const PoolScoringInputs &prepared;
     const SelectorShape &shape;
     std::vector<std::size_t> kept_positions;
     std::vector<SegmentScores> segment_scores;
     std::vector<std::uint16_t> cover_counts;
 
     SegmentScores score_segment(std::size_t start_pos, std::size_t end_pos) const {
-        return detail::eval_segment_scores(traj, pool, prepared.arc_pool, prepared.probes,
-                                           prepared.probe_start, shape, start_pos, end_pos);
+        return detail::eval_segment_scores(traj, pool, prepared.arc.metres_at, prepared.where_at.points,
+                                           prepared.where_at.first_at_or_after, shape, start_pos, end_pos);
     }
     void add_cover(std::size_t pool_pos) {
-        for (std::uint16_t unit_id : prepared.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
             cover_counts[unit_id] += 1;
     }
     void remove_cover(std::size_t pool_pos) {
-        for (std::uint16_t unit_id : prepared.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
             cover_counts[unit_id] -= 1;
     }
     double range_gain_if_added(std::size_t pool_pos) const {
         double gain = 0.0;
-        for (std::uint16_t unit_id : prepared.candidate_covers[pool_pos])
+        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
             if (cover_counts[unit_id] == 0)
-                gain += prepared.unit_weights[unit_id];
+                gain += prepared.range.box_weight[unit_id];
         return gain;
     }
 };
@@ -76,8 +76,8 @@ struct SelectionState {
 void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeights &weights) {
     const auto &traj = state.traj;
     const auto pool = state.pool;
-    const double inv_total_arc = state.prepared.inv_total_arc;
-    const double inv_probes = state.prepared.inv_probes;
+    const double inv_total_arc = state.prepared.arc.inv_length;
+    const double inv_probes = state.prepared.where_at.weight_each;
     auto &kept_positions = state.kept_positions;
     auto &segment_scores = state.segment_scores;
 
@@ -221,8 +221,8 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
 
 void polish_knots(SelectionState &state, const SelectorWeights &weights) {
     const auto &shape = state.shape;
-    const double inv_total_arc = state.prepared.inv_total_arc;
-    const double inv_probes = state.prepared.inv_probes;
+    const double inv_total_arc = state.prepared.arc.inv_length;
+    const double inv_probes = state.prepared.where_at.weight_each;
     auto &kept_positions = state.kept_positions;
     auto &segment_scores = state.segment_scores;
 
@@ -326,7 +326,7 @@ void polish_knots(SelectionState &state, const SelectorWeights &weights) {
 
 std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         std::span<const std::size_t> pool,
-                                        const PreparedPool &prepared, std::size_t budget,
+                                        const PoolScoringInputs &prepared, std::size_t budget,
                                         const SelectorWeights &weights,
                                         const SelectorShape &shape) {
 
@@ -345,7 +345,7 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                          shape,
                          {},
                          {},
-                         std::vector<std::uint16_t>(prepared.unit_weights.size(), 0)};
+                         std::vector<std::uint16_t>(prepared.range.box_weight.size(), 0)};
     state.kept_positions.reserve(budget);
     state.kept_positions.push_back(0);
     state.kept_positions.push_back(pool_size - 1);
@@ -370,7 +370,9 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         double uncov_frac) {
     if (!needs_search(traj.size(), pool.size(), budget))
         return trivial_selection(traj.size(), pool, budget);
-    const auto prepared = prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
+    const PoolScoringInputs prepared = prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
+    
+    
     return select_on_pool(traj, pool, prepared, budget, weights, shape);
 }
 
