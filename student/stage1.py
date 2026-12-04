@@ -14,25 +14,19 @@ import torch.nn.functional as F
 
 from common import build_mlp, standardize
 
-ANCHORS = np.array([2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512], dtype=np.float32)
+ANCHORS = np.array([2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], dtype=np.float32)
 LOG_ANCHORS = np.log(ANCHORS)
 
-# Curves. Must match the constants of the same name in
-# engine/include/backend/engine/student/student_model.hpp and water_filling.hpp
+# Must match kMinCurveDrop in engine/include/backend/engine/student/student_model.hpp
 MIN_CURVE_DROP = 1e-2
-TAIL_SLOPE_GUARD = 1e-3
-MAX_TAIL_LOG = 4.0
 
 # Training only
 EPOCHS = 800
 HIDDEN = 64
 LEARNING_RATE = 2e-3
-ETA_LEARNING_RATE = 1e-2  # per-share price scalars track the curve scale without weight decay
 MIN_LEARNING_RATE = 1e-4  # where the cosine schedule ends
 WEIGHT_DECAY = 1e-4
 HUBER_DELTA = 0.25
-L1_WEIGHT = 0.15
-SMOOTHNESS_WEIGHT = 1e-4
 GRAD_CLIP = 5.0
 
 
@@ -57,11 +51,7 @@ def eval_continuous_budget(
         (marginal_curves[:, :-1] - eta) / (marginal_curves[:, :-1] - marginal_curves[:, 1:]), 0.0, 1.0
     )
     log_budget = log_anchors[0] + (frac * (log_anchors[1:] - log_anchors[:-1]).unsqueeze(0)).sum(dim=1)
-    last_slope = (marginal_curves[:, -2] - marginal_curves[:, -1]) / (log_anchors[-1] - log_anchors[-2])
-    tail = torch.clamp(
-        (marginal_curves[:, -1] - eta) / (last_slope + TAIL_SLOPE_GUARD), min=0.0, max=MAX_TAIL_LOG
-    )
-    return torch.minimum(torch.clamp(torch.exp(log_budget + tail), min=2.0), lengths.float())
+    return torch.minimum(torch.clamp(torch.exp(log_budget), min=2.0), lengths.float())
 
 
 def train_stage1(
@@ -89,10 +79,7 @@ def train_stage1(
         torch.tensor([-np.log(share / shares[0]) for share in shares], dtype=torch.float32, device=device)
     )
     optimizer = torch.optim.AdamW(
-        [
-            {"params": model.parameters(), "lr": LEARNING_RATE, "weight_decay": WEIGHT_DECAY},
-            {"params": [etas], "lr": ETA_LEARNING_RATE, "weight_decay": 0.0},
-        ]
+        list(model.parameters()) + [etas], lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=MIN_LEARNING_RATE)
 
@@ -103,13 +90,8 @@ def train_stage1(
         loss = torch.tensor(0.0, device=device)
         for share_idx, target in enumerate(target_budgets):
             pred_budgets = eval_continuous_budget(marginal_curves, etas[share_idx], lengths_t, log_anchors_t)
-            # Main term: the error in log budgets, robust to a few large misses
             loss = loss + F.huber_loss(torch.log(pred_budgets), torch.log(target), delta=HUBER_DELTA)
-            # The error in points, relative to the mean budget, so large budgets count too
-            loss = loss + L1_WEIGHT * F.l1_loss(pred_budgets, target) / (target.mean() + 1e-6)
-        # Average over shares, plus a small penalty on large drops between anchors
         loss = loss / len(target_budgets)
-        loss = loss + SMOOTHNESS_WEIGHT * ((marginal_curves[:, :-1] - marginal_curves[:, 1:]) ** 2).mean()
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
         optimizer.step()

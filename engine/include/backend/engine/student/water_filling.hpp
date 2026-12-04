@@ -6,10 +6,6 @@
 
 namespace student {
 
-// Curve tail constants; must match student/stage1.py (eval_continuous_budget)
-inline constexpr double kTailSlopeGuard = 1e-3;
-inline constexpr double kMaxTailLog = 4.0;
-
 // Inference binary search bounds and step count
 inline constexpr double kEtaSearchBelow = 15.0;
 inline constexpr double kEtaSearchAbove = 2.0;
