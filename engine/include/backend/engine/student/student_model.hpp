@@ -1,7 +1,7 @@
 #pragma once
 
 #include "backend/engine/student/features.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 
 #include <array>
 #include <cstddef>

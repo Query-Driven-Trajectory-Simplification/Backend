@@ -42,7 +42,8 @@ void PreparedTrajectory::assign(const core::TrajectoryView &original,
     }
 }
 
-PreparedTrajectories::PreparedTrajectories(const core::TrajectoryDb &db, const KeptSets &kept) {
+PreparedTrajectories::PreparedTrajectories(const core::TrajectoryDb &db,
+                                           const KeptPointsPerTrajectory &kept) {
     if (kept.size() != db.size())
         throw std::invalid_argument("prepared trajectories: one kept set per trajectory needed");
     m_trajectories.reserve(kept.size());
@@ -814,7 +815,7 @@ std::vector<double> Objective::join_f1s(std::span<const core::TrajectoryView> st
     return f1s;
 }
 
-Objective::Terms Objective::metrics(const KeptSets &kept) const {
+Objective::Terms Objective::metrics(const KeptPointsPerTrajectory &kept) const {
     if (kept.size() != m_db.size())
         throw std::invalid_argument("objective: one kept set per trajectory needed");
     const PreparedTrajectories prepared(m_db, kept);
@@ -858,7 +859,7 @@ DeviationProfile Objective::deviation_profile(std::size_t i,
                                   m_config.min_shape_m, m_config.max_shape_m);
 }
 
-double Objective::total(const KeptSets &kept) const { return total(metrics(kept)); }
+double Objective::total(const KeptPointsPerTrajectory &kept) const { return total(metrics(kept)); }
 
 double Objective::total(const Terms &values) const {
     double sum = 0;
@@ -1133,7 +1134,8 @@ void JoinState::apply(const Proposal &proposal) {
     }
 }
 
-KnnState::KnnState(const Objective &objective, const KeptSets &state, std::size_t watch)
+KnnState::KnnState(const Objective &objective, const KeptPointsPerTrajectory &state,
+                   std::size_t watch)
     : m_objective(objective), m_watch(watch) {
     const auto &db = objective.db();
     const auto &workloads = objective.workloads();

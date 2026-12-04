@@ -7,22 +7,22 @@
 
 namespace core {
 
-Simplification to_simplification(const KeptSets &kept) {
+Simplification to_simplification(const KeptPointsPerTrajectory &kept) {
     Simplification simplification;
     for (const auto &k : kept)
         simplification.add_trajectory(k);
     return simplification;
 }
 
-KeptSets to_kept(const Simplification &simplification) {
-    KeptSets kept(simplification.size());
+KeptPointsPerTrajectory to_kept(const Simplification &simplification) {
+    KeptPointsPerTrajectory kept(simplification.size());
     for (std::size_t i = 0; i < simplification.size(); ++i)
         kept[i].assign(simplification.trajectory(i).begin(), simplification.trajectory(i).end());
     return kept;
 }
 
-KeptSets endpoints_only(const TrajectoryDb &trajectories) {
-    KeptSets kept(trajectories.size());
+KeptPointsPerTrajectory endpoints_only(const TrajectoryDb &trajectories) {
+    KeptPointsPerTrajectory kept(trajectories.size());
     for (std::size_t i = 0; i < trajectories.size(); ++i) {
         const std::size_t n = trajectories.trajectory(i).size();
         if (n > 0)
@@ -79,7 +79,7 @@ TrajectoryDb materialize(const TrajectoryDb &trajectories, const Simplification 
     return result;
 }
 
-TrajectoryDb materialize(const TrajectoryDb &trajectories, const KeptSets &kept) {
+TrajectoryDb materialize(const TrajectoryDb &trajectories, const KeptPointsPerTrajectory &kept) {
     return materialize(trajectories, to_simplification(kept));
 }
 

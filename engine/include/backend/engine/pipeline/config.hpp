@@ -8,7 +8,7 @@
 #include "backend/engine/query/where_at_query.hpp"
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/split/split.hpp"
-#include "backend/engine/student/pool_selector.hpp"
+#include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"

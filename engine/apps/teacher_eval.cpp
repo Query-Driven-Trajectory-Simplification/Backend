@@ -49,7 +49,7 @@
 
 namespace {
 
-using core::KeptSets;
+using core::KeptPointsPerTrajectory;
 constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 // Between the training thresholds, so the teacher never saw them
 constexpr std::array kEvalEps{75.0, 125.0, 175.0};
@@ -224,9 +224,9 @@ std::vector<std::size_t> weighted_budgets(const core::TrajectoryDb &db,
     return interior;
 }
 
-KeptSets select(const core::TrajectoryDb &db, selection::AlgorithmType algorithm,
-                const std::vector<std::size_t> &budgets) {
-    KeptSets kept(db.size());
+KeptPointsPerTrajectory select(const core::TrajectoryDb &db, selection::AlgorithmType algorithm,
+                               const std::vector<std::size_t> &budgets) {
+    KeptPointsPerTrajectory kept(db.size());
     core::parallel_for(db.size(), [&](std::size_t i) {
         kept[i] = selection::simplify_trajectory(db.trajectory(i), algorithm, budgets[i]);
     });
@@ -236,7 +236,7 @@ KeptSets select(const core::TrajectoryDb &db, selection::AlgorithmType algorithm
 struct Arm {
     std::string name;
     double share;
-    KeptSets kept;
+    KeptPointsPerTrajectory kept;
     std::optional<teacher::Objective::Terms> metrics; // the teacher's, filled in before it is freed
     double j_t = 0.0;
     double db_knn = std::numeric_limits<double>::quiet_NaN(); // --knn-check only
@@ -466,7 +466,7 @@ void validate(const Arm &arm, const core::TrajectoryDb &db) {
 }
 
 // FNV-1a over every kept index, so two runs can be checked for identical selections
-std::uint64_t kept_hash(const KeptSets &kept) {
+std::uint64_t kept_hash(const KeptPointsPerTrajectory &kept) {
     std::uint64_t hash = 14695981039346656037ull;
     auto mix = [&](std::uint64_t value) {
         for (unsigned int byte = 0; byte < 8; ++byte) {

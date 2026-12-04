@@ -56,7 +56,7 @@ Files:
 
 ## Words used throughout
 
-- **Kept set:** the sorted point indices one trajectory keeps, endpoints included. `KeptSets` is one
+- **Kept set:** the sorted point indices one trajectory keeps, endpoints included. `KeptPointsPerTrajectory` is one
   kept set per trajectory, i.e. a whole simplified database.
 - **Budget:** the number of points a trajectory keeps, endpoints included. A budget of 2 means
   endpoints only.
@@ -585,7 +585,7 @@ simplified.
 
 - **Input:** candidates and a selection.
 - **Computation:** for each trajectory, picks the kept set of its chosen method.
-- **Output:** a whole simplified database (`KeptSets`).
+- **Output:** a whole simplified database (`KeptPointsPerTrajectory`).
 
 ### `build_curves(db, objective, partners, caps, rdp_only)` — internal
 

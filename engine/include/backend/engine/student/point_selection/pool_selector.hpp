@@ -12,7 +12,7 @@ namespace student {
 
 // Relative weights of the selector's three terms; only their ratios matter
 struct SelectorWeights {
-    double w_geo = 1.0; // shape: perpendicular deviation, L1 area and arc ramp (kNN, join proxy)
+    double w_geo = 1.0; // shape: mean and max perpendicular deviation (kNN, join proxy)
     double w_wa = 1.0;  // where-at ramp on probes along the trajectory
     double w_rng = 1.0; // sampled range boxes newly covered
 };
@@ -31,32 +31,44 @@ struct SelectorShape {
 
 // Precomputed per-trajectory pool state (arc lengths, probes, range coverage) reused across
 // multiple selector weight evaluations such as score-presets
-struct PreparedPool {
-    struct Probe {
-        double t = 0.0;
-        double x = 0.0;
-        double y = 0.0;
-    };
-
-    std::vector<double> arc_pool;
-    double inv_total_arc = 1.0;
-    std::vector<Probe> probes;
-    double inv_probes = 0.0;
-    std::vector<std::size_t> probe_start;
-    std::vector<double> unit_weights;
-    std::vector<std::vector<std::uint16_t>> candidate_covers;
+struct TimedPoint {
+    double x = 0.0;
+    double y = 0.0;
+    double t = 0.0;
 };
 
-PreparedPool prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                          const SelectorShape &shape,
-                          std::span<const SampledRangeBox> uncov_boxes = {},
-                          double uncov_frac = 1.0);
+struct RouteArc {
+    std::vector<double> metres_at;
+    double inv_length = 1.0;
+};
+
+struct WhereAtProbes {
+    std::vector<TimedPoint> points;
+    std::vector<std::size_t> first_at_or_after;
+    double weight_each = 0.0;
+};
+
+struct RangeCoverage {
+    std::vector<double> box_weight;
+    std::vector<std::vector<std::uint16_t>> boxes_covered_by;
+};
+
+struct PoolScoringInputs {
+    RouteArc arc;
+    WhereAtProbes where_at;
+    RangeCoverage range;
+};
+
+PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                               const SelectorShape &shape,
+                               std::span<const SampledRangeBox> uncov_boxes = {},
+                               double uncov_frac = 1.0);
 
 // Greedy insertion on the candidate pool, then alternating knot polishing. Not submodular in
 // general (the max-deviation terms are not), so no approximation guarantee applies
 std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         std::span<const std::size_t> pool,
-                                        const PreparedPool &prepared, std::size_t budget,
+                                        const PoolScoringInputs &prepared, std::size_t budget,
                                         const SelectorWeights &weights, const SelectorShape &shape);
 
 std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
