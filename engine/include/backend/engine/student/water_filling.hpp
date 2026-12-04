@@ -6,8 +6,8 @@
 
 namespace student {
 
-// Inference binary search step count
-inline constexpr int kBisectionSteps = 44;
+// Inference binary search step count (2^-50 ~ 1e-15 relative precision)
+inline constexpr int kBisectionSteps = 50;
 
 // sum(b_i) == total_budget, min(2, n_i) <= b_i <= n_i
 std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal_curves,

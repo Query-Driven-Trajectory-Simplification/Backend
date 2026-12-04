@@ -45,6 +45,17 @@ std::vector<MlpLayer> read_layers(std::istream &in) {
     return layers;
 }
 
+void check_layers(std::span<const MlpLayer> layers, std::uint32_t in_dim, std::uint32_t out_dim) {
+    std::uint32_t expected = in_dim;
+    for (const auto &layer : layers) {
+        if (layer.in_dim != expected)
+            throw std::runtime_error("student model layer sizes do not chain");
+        expected = layer.out_dim;
+    }
+    if (layers.empty() || expected != out_dim)
+        throw std::runtime_error("student model output size does not match its header");
+}
+
 void layer_norm_silu(std::span<float> values, std::span<const float> gamma,
                      std::span<const float> beta) {
     double mean = 0.0;
@@ -110,6 +121,11 @@ StudentModel load_model(const std::filesystem::path &path) {
     model.s2_layers = read_layers(in);
     const auto fixed = read_floats(in, 3);
     std::ranges::copy(fixed, model.fixed_weights.begin());
+    if (in.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("trailing bytes in student model: " + path.string());
+
+    check_layers(model.s1_layers, model.s1_in_dim, model.num_anchors);
+    check_layers(model.s2_layers, model.s2_in_dim, model.num_presets);
     return model;
 }
 
@@ -146,14 +162,14 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
                                                       std::span<const std::size_t> lengths,
                                                       std::span<const std::size_t> budgets) {
     const std::size_t num_trajs = feats.num_trajs;
-    const std::size_t num_features = model.s1_in_dim;
+    const std::size_t num_features = feats.feature_names.size();
     const std::size_t num_presets = model.num_presets;
-    if (feats.feature_names.size() + 3 != model.s2_in_dim)
+    if (num_features + 2 != model.s2_in_dim)
         throw std::invalid_argument("student model expects a different feature count");
 
     std::vector<SelectorWeights> weights_out(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
-        std::vector<float> input(num_features + 3), activations, scratch;
+        std::vector<float> input(num_features + 2), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)
             input[feat_idx] = feature_row[feat_idx];
@@ -161,8 +177,7 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
         const float length_f = std::max(2.0f, static_cast<float>(lengths[traj_idx]));
         input[num_features + 0] = std::log(budget_f);
         input[num_features + 1] = budget_f / length_f;
-        input[num_features + 2] = std::log(length_f / budget_f);
-        for (std::size_t feat_idx = 0; feat_idx < num_features + 3; ++feat_idx)
+        for (std::size_t feat_idx = 0; feat_idx < num_features + 2; ++feat_idx)
             input[feat_idx] = (input[feat_idx] - model.s2_mean[feat_idx]) / model.s2_std[feat_idx];
         run_mlp(model.s2_layers, input, activations, scratch);
 

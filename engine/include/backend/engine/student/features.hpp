@@ -5,10 +5,8 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace student {
@@ -42,29 +40,6 @@ inline constexpr std::array<std::string_view, 15> kFeatureNames = {
     "rng_ep_frac",
 };
 inline constexpr std::size_t kNumFeatures = kFeatureNames.size();
-
-// Positions at 0, 25, 50, 75 and 100 % of route length
-struct ArcSignature5 {
-    std::array<double, 5> x{};
-    std::array<double, 5> y{};
-};
-
-// Largest gap between matching signature points
-struct SignatureDistance {
-    double endpoints_m = 0.0;
-    double full_m = 0.0;
-};
-
-// Features 9-12
-struct NeighbourStats {
-    std::size_t route_count = 0;
-    std::size_t endpoint_count = 0;
-    double nearest_m = 0.0;
-    double tenth_nearest_m = 0.0;
-};
-
-// Trajectory indices by the grid cell of their start point
-using StartGrid = std::unordered_map<std::uint64_t, std::vector<std::size_t>>;
 
 struct TrajectoryFeatureTable {
     std::vector<std::string> feature_names;

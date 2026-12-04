@@ -1,6 +1,7 @@
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 
 #include "backend/engine/selection/distance_functions.hpp"
+#include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/point_selection/segment_scores.hpp"
 
 #include <algorithm>
@@ -139,8 +140,6 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
 
             for (std::size_t cand_idx = 0; cand_idx < num_candidates; ++cand_idx) {
                 const std::size_t cand_pos = candidates[cand_idx];
-                if (cand_pos <= start_pos || cand_pos >= end_pos)
-                    continue;
                 const auto left_scores = state.score_segment(start_pos, cand_pos);
                 const auto right_scores = state.score_segment(cand_pos, end_pos);
 
@@ -280,16 +279,10 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         const PoolScoringInputs &prepared, std::size_t budget,
                                         const SelectorWeights &weights,
                                         const SelectorShape &shape) {
-
-    const std::size_t traj_len = traj.size();
-    const std::size_t pool_size = pool.size();
-
-    if (!needs_search(traj.size(), pool.size(), budget)) {
+    if (!needs_search(traj.size(), pool.size(), budget))
         return trivial_selection(traj.size(), pool, budget);
-    }
 
-    budget = std::clamp(budget, std::size_t{2}, traj_len);
-
+    const std::size_t pool_size = pool.size();
     SelectionState state{traj,
                          pool,
                          prepared,

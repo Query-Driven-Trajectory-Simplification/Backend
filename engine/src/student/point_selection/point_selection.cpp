@@ -12,8 +12,7 @@
 namespace student {
 namespace {
 using KeepPoints = std::vector<std::size_t>;
-// budget size and db size compared because we need same amount of trajectories
-// weight size is because we need strictly one budget per trajectory
+// One budget and one weight set per trajectory
 bool same_input_size(const core::TrajectoryDb &db, std::span<const std::size_t> budgets,
                      std::span<const SelectorWeights> weights) {
     return budgets.size() == db.size() && weights.size() == db.size();

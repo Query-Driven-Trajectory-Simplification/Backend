@@ -2,12 +2,12 @@
 #include "backend/engine/student/candidate_pool.hpp"
 #include "backend/engine/student/features.hpp"
 #include "backend/engine/student/point_selection/pool_selector.hpp"
+#include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/range_sampler.hpp"
 #include "backend/engine/student/student.hpp"
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -112,13 +112,13 @@ TEST(StudentTest, PureCppModelSimplifiesExactBudget) {
     model.s1_layers.push_back(
         {15, 4, false, std::vector<float>(60, 0.05f), {1.0f, 0.2f, 0.2f, 0.2f}, {}, {}});
 
-    model.s2_in_dim = 18;
+    model.s2_in_dim = 17;
     model.num_presets = 2;
-    model.s2_mean.assign(18, 0.0f);
-    model.s2_std.assign(18, 1.0f);
+    model.s2_mean.assign(17, 0.0f);
+    model.s2_std.assign(17, 1.0f);
     model.log_presets = {std::log(0.4f), std::log(1.3f), std::log(2.2f),
                          std::log(1.0f), std::log(1.0f), std::log(1.0f)};
-    model.s2_layers.push_back({18, 2, false, std::vector<float>(36, 0.01f), {0.0f, 0.0f}, {}, {}});
+    model.s2_layers.push_back({17, 2, false, std::vector<float>(34, 0.01f), {0.0f, 0.0f}, {}, {}});
 
     const std::size_t total_budget = db.size() * 2 + 60;
     const auto input_ctx =
