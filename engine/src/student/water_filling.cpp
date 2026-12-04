@@ -53,8 +53,6 @@ double bisect_water_level(std::span<const double> marginal_curves,
         low_eta = std::min(low_eta, val);
         high_eta = std::max(high_eta, val);
     }
-    low_eta -= kEtaSearchBelow;
-    high_eta += kEtaSearchAbove;
 
     // Budgets fall as eta rises; invariant: sum(high_eta) <= target_budget < sum(low_eta)
     for (int iter = 0; iter < kBisectionSteps; ++iter) {

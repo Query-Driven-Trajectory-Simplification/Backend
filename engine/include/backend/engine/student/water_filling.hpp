@@ -6,9 +6,7 @@
 
 namespace student {
 
-// Inference binary search bounds and step count
-inline constexpr double kEtaSearchBelow = 15.0;
-inline constexpr double kEtaSearchAbove = 2.0;
+// Inference binary search step count
 inline constexpr int kBisectionSteps = 44;
 
 // sum(b_i) == total_budget, min(2, n_i) <= b_i <= n_i

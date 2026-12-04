@@ -27,7 +27,6 @@ LEARNING_RATE = 2e-3
 MIN_LEARNING_RATE = 1e-4  # where the cosine schedule ends
 WEIGHT_DECAY = 1e-4
 HUBER_DELTA = 0.25
-GRAD_CLIP = 5.0
 
 
 class MonotoneMarginalCurveNet(nn.Module):
@@ -93,7 +92,6 @@ def train_stage1(
             loss = loss + F.huber_loss(torch.log(pred_budgets), torch.log(target), delta=HUBER_DELTA)
         loss = loss / len(target_budgets)
         loss.backward()
-        nn.utils.clip_grad_norm_(model.parameters(), GRAD_CLIP)
         optimizer.step()
         scheduler.step()
     model.eval()
