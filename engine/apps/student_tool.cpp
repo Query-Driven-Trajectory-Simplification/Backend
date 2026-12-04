@@ -573,7 +573,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                        input_ctx.ms() + out.ml_ms + out.decode_ms);
             } else {
                 auto [kept, ms] = timed([&] {
-                    const auto weights = student::predict_weights(input_ctx, *model, budgets);
+                    const auto weights = student::predict_selector_weights(
+                        *model, input_ctx.features, input_ctx.lengths, budgets);
                     return student::select_points(db, input_ctx, budgets, weights);
                 });
                 report(name + "+SEL", share, total_budget, kept, ms);

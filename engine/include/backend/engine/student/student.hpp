@@ -34,11 +34,6 @@ StudentInputs build_student_inputs(const core::TrajectoryDb &db,
 std::vector<std::size_t> predict_budgets(const StudentInputs &input_ctx, const StudentModel &model,
                                          std::size_t total_budget);
 
-// Stage 2: per-trajectory selector weights at the given budgets
-std::vector<SelectorWeights> predict_weights(const StudentInputs &input_ctx,
-                                             const StudentModel &model,
-                                             std::span<const std::size_t> budgets);
-
 struct SimplifyResult {
     core::KeptPointsPerTrajectory kept;
     double ml_ms = 0.0;     // both MLPs and water-filling

@@ -40,18 +40,13 @@ std::vector<std::size_t> predict_budgets(const StudentInputs &input_ctx, const S
     return discrete_water_filling(curves, input_ctx.lengths, total_budget, model.log_anchors);
 }
 
-std::vector<SelectorWeights> predict_weights(const StudentInputs &input_ctx,
-                                             const StudentModel &model,
-                                             std::span<const std::size_t> budgets) {
-    return predict_selector_weights(model, input_ctx.features, input_ctx.lengths, budgets);
-}
 
 SimplifyResult simplify_database(const core::TrajectoryDb &db, const StudentInputs &input_ctx,
                                  std::size_t total_budget, const StudentModel &model) {
     SimplifyResult result;
     auto start = std::chrono::steady_clock::now();
     const auto budgets = predict_budgets(input_ctx, model, total_budget);
-    const auto weights = predict_weights(input_ctx, model, budgets);
+    const auto weights = predict_selector_weights(model, input_ctx.features, input_ctx.lengths, budgets);
     result.ml_ms = core::seconds_since(start) * 1000.0;
 
     start = std::chrono::steady_clock::now();
