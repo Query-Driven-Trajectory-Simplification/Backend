@@ -328,8 +328,8 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
 
 // Stage 2 labels. At each trajectory's teacher budget, every preset's selector output is scored
 // by the teacher's per-trajectory value: Objective::independent_value against the teacher's kept
-// sets as partners, so range and join are priced where the student operates. Also scored:
-// endpoints only and the teacher's own kept set. Written as doubles, [N x presets] and [N x 2]
+// sets as partners, so range and join are priced where the student operates. Written as doubles,
+// [N x presets]
 void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &config,
                        const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     const auto presets = preset_grid();
@@ -356,8 +356,10 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
         const teacher::JoinState join(objective, partner_views);
 
         std::vector<double> scores(db.size() * num_presets, 0.0);
-        std::vector<double> base(db.size() * 2, 0.0);
         core::parallel_for(db.size(), [&](std::size_t i) {
+            const std::size_t budget = teacher_kept[i].size();
+            if (budget <= 2)
+                return;
             const auto traj = db.trajectory(i);
             const auto range_weights = range.weights(i);
             auto score = [&](std::span<const std::size_t> kept) {
@@ -366,17 +368,6 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
                                                    -std::numeric_limits<double>::infinity(),
                                                    range_weights, &join);
             };
-            const std::vector<std::size_t> endpoints{0, traj.size() - 1};
-            base[i * 2] = score(traj.size() >= 2 ? std::span<const std::size_t>(endpoints)
-                                                 : std::span<const std::size_t>(teacher_kept[i]));
-            base[i * 2 + 1] = score(teacher_kept[i]);
-
-            const std::size_t budget = teacher_kept[i].size();
-            if (budget <= 2) {
-                for (std::size_t p = 0; p < num_presets; ++p)
-                    scores[i * num_presets + p] = base[i * 2];
-                return;
-            }
             const bool need_prepare = budget < input_ctx.pools[i].size() && budget < traj.size();
             const student::PoolScoringInputs prepared =
                 need_prepare ? student::prepare_pool(traj, input_ctx.pools[i], input_ctx.shape,
@@ -402,7 +393,6 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
             }
         });
         write_raw(args.out_dir / std::format("preset_scores_{:g}.bin", share), scores);
-        write_raw(args.out_dir / std::format("label_base_{:g}.bin", share), base);
         std::cerr << std::format("score-presets share {:g} done in {:.2f}s\n", share,
                                  core::seconds_since(t_start));
     }

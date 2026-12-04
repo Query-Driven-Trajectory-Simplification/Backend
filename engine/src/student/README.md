@@ -23,14 +23,14 @@ per-trajectory choice of points.
 - Stage 1: the teacher's budgets at `student.train_shares`.
 - Stage 2 (`student_tool score-presets`): at each trajectory's teacher budget, every preset's
   selector output is scored by the teacher's own per-trajectory value,
-  `Objective::independent_value` against the teacher's kept sets as partners. Range F1 has diminishing returns per box, so the
-  partners set what one trajectory's coverage is worth; the teacher's kept sets cover boxes about
-  as well as the student's outputs do. The target is a softmax over presets of the fraction of the
-  best preset's gain each one loses, divided by `tau`, weighted by how much value the choice
-  decides. Stage 2 therefore learns the teacher's objective for point choice, not its exact
-  points. Against RDP partners at equal budgets (the teacher's recipe-choice rule), as before
-  2026-11-29, the student weighted range more: on pseudo split 1001 range +0.014 and kNN −0.007
-  at 0.25 %, unseen join thresholds −0.002 to −0.005, J4 the same (+0.0005).
+  `Objective::independent_value` against the teacher's kept sets as partners. Range F1 has
+  diminishing returns per box, so the partners set what one trajectory's coverage is worth; the
+  teacher's kept sets cover boxes about as well as the student's outputs do. Stage 2 is trained
+  with cross-entropy on the highest-scoring preset (splitting exact ties uniformly), so it learns
+  the teacher's objective for point choice rather than its exact points. Against RDP partners at
+  equal budgets (the teacher's recipe-choice rule), as before 2026-11-29, the student weighted
+  range more: on pseudo split 1001 range +0.014 and kNN −0.007 at 0.25 %, unseen join thresholds
+  −0.002 to −0.005, J4 the same (+0.0005).
 
 ## Protocol
 
@@ -45,8 +45,6 @@ Knobs:
 - `student.rb_passes` (2): the selector's knot-polish passes; its where-at probes per trajectory
   follow `where_at.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
   nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
-- `tau`: 0.003 (`TAU` in `student/stage2.py`), selected on pseudo split 1001 (the real query pool
-  never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
 - Stage 1 training settings, the 15 features, and the pool and sampler constants: set during
   development on pseudo split 1001. The selector's shape term is the mean plus max perpendicular
   error normalized by `max_tolerance_m` (replacing it with the teacher's global shape term cost

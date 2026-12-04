@@ -7,7 +7,6 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
-#include <string>
 
 namespace student {
 
@@ -148,12 +147,12 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
     const std::size_t num_trajs = feats.num_trajs;
     const std::size_t num_features = model.s1_in_dim;
     const std::size_t num_presets = model.num_presets;
-    if (feats.feature_names.size() + 3 != model.s2_in_dim)
+    if (feats.feature_names.size() + 2 != model.s2_in_dim)
         throw std::invalid_argument("student model expects a different feature count");
 
     std::vector<SelectorWeights> weights_out(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
-        std::vector<float> input(num_features + 3), activations, scratch;
+        std::vector<float> input(num_features + 2), activations, scratch;
         const float *feature_row = feats.values.data() + traj_idx * num_features;
         for (std::size_t feat_idx = 0; feat_idx < num_features; ++feat_idx)
             input[feat_idx] = feature_row[feat_idx];
@@ -161,8 +160,7 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
         const float length_f = std::max(2.0f, static_cast<float>(lengths[traj_idx]));
         input[num_features + 0] = std::log(budget_f);
         input[num_features + 1] = budget_f / length_f;
-        input[num_features + 2] = std::log(length_f / budget_f);
-        for (std::size_t feat_idx = 0; feat_idx < num_features + 3; ++feat_idx)
+        for (std::size_t feat_idx = 0; feat_idx < num_features + 2; ++feat_idx)
             input[feat_idx] = (input[feat_idx] - model.s2_mean[feat_idx]) / model.s2_std[feat_idx];
         run_mlp(model.s2_layers, input, activations, scratch);
 

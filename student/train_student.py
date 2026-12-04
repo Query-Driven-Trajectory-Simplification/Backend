@@ -18,7 +18,7 @@ from model_file import save_model
 from stage1 import EPOCHS as STAGE1_EPOCHS
 from stage1 import train_stage1
 from stage2 import EPOCHS as STAGE2_EPOCHS
-from stage2 import TAU, train_stage2
+from stage2 import train_stage2
 
 
 def load_export(export_dir: Path):
@@ -39,7 +39,6 @@ def train_and_export(
     train_dir: Path,
     out_model: Path,
     seed: int,
-    tau: float = TAU,
     epochs_s1: int = STAGE1_EPOCHS,
     epochs_s2: int = STAGE2_EPOCHS,
 ) -> Path:
@@ -49,7 +48,7 @@ def train_and_export(
     budget_net, s1_mean, s1_std = train_stage1(features, lengths, budgets, epochs_s1, seed, device)
     t_stage1 = time.perf_counter()
     weight_net, s2_mean, s2_std, fixed_preset = train_stage2(
-        train_dir, features, lengths, budgets, len(presets), tau, epochs_s2, seed, device
+        train_dir, features, lengths, budgets, len(presets), epochs_s2, seed, device
     )
     t_stage2 = time.perf_counter()
     save_model(
@@ -57,7 +56,7 @@ def train_and_export(
         np.log(presets).astype(np.float32), presets[fixed_preset].astype(np.float32),
     )
     print(
-        f"Saved {out_model} ({out_model.stat().st_size / 1024:.1f} KB) | tau {tau:g} | "
+        f"Saved {out_model} ({out_model.stat().st_size / 1024:.1f} KB) | "
         f"fixed preset {presets[fixed_preset].tolist()} | S1 {t_stage1 - t_start:.1f}s, S2 {t_stage2 - t_stage1:.1f}s"
     )
     return out_model
@@ -67,10 +66,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train-dir", type=Path, required=True)
     parser.add_argument("--out-model", type=Path, required=True)
-    parser.add_argument("--tau", type=float, default=TAU)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    train_and_export(args.train_dir, args.out_model, args.seed, args.tau)
+    train_and_export(args.train_dir, args.out_model, args.seed)
 
 
 if __name__ == "__main__":
