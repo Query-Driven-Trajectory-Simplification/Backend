@@ -12,6 +12,15 @@
 
 namespace student {
 
+// Must match MODEL_MAGIC and MODEL_VERSION in student/model_file.py
+inline constexpr std::uint32_t kModelMagic = 0x53544431U; // "STD1"
+inline constexpr std::uint32_t kModelVersion = 2U;        // 2: fixed_weights
+
+// These match PyTorch's defaults and student/stage1.py
+inline constexpr double kLayerNormEps = 1e-5;
+inline constexpr double kSoftplusLinearAbove = 20.0;
+inline constexpr double kMinCurveDrop = 1e-2;
+
 struct MlpLayer {
     std::uint32_t in_dim = 0;
     std::uint32_t out_dim = 0;
@@ -37,19 +46,12 @@ struct StudentModel {
     std::array<float, 3> fixed_weights{1.0f, 1.0f, 1.0f};
 };
 
-// Load a single-file binary Student model exported by student/train_student.py.
+// Load a single-file binary Student model written by student/model_file.py
 StudentModel load_model(const std::filesystem::path &path);
 
 // Stage 1 MLP: row-major [N x num_anchors] decreasing log-marginal curves
 std::vector<double> predict_marginal_curves(const StudentModel &model,
                                             const TrajectoryFeatureTable &feats);
-
-// Water-filling at one price, then whole points by marginal value: sum(b_i) == total_budget,
-// min(2, n_i) <= b_i <= n_i
-std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal_curves,
-                                                std::span<const std::size_t> lengths,
-                                                std::size_t total_budget,
-                                                std::span<const float> log_anchors);
 
 // Stage 2 MLP: per-trajectory (w_geo, w_wa, w_rng), a log-space mixture of the presets
 std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,

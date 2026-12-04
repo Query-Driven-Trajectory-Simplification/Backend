@@ -57,6 +57,7 @@ add_library(engine
     src/student/point_selection/prepared_pool.cpp
     src/student/point_selection/segment_scores.cpp
     src/student/student_model.cpp
+    src/student/water_filling.cpp
     src/student/student.cpp
 )
 

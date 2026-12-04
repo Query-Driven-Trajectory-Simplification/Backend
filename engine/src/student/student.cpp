@@ -4,6 +4,7 @@
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/student/candidate_pool.hpp"
 #include "backend/engine/student/point_selection/point_selection.hpp"
+#include "backend/engine/student/water_filling.hpp"
 
 #include <chrono>
 
