@@ -12,7 +12,7 @@ from stage1 import LOG_ANCHORS
 
 # Must match kModelMagic and kModelVersion in student_model.hpp
 MODEL_MAGIC = 0x53544431  # "STD1"
-MODEL_VERSION = 2  # 2: fixed preset weights at the end
+MODEL_VERSION = 3
 
 
 def save_model(

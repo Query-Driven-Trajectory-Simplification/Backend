@@ -47,8 +47,8 @@ Knobs:
   nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
 - Stage 1 training settings, the 15 features, and the pool and sampler constants: set during
   development on pseudo split 1001. The selector's shape term is the mean plus max perpendicular
-  error normalized by `max_tolerance_m` (replacing it with the teacher's global shape term cost
-  about 0.04 J4).
+  error normalized by `max_tolerance_m`. It stays linear in the deviation: on pseudo split 1001,
+  the teacher's ramped shape term cost about 0.04 J4 against the earlier linear mix.
 
 ## Evaluation rows (`student_tool eval`)
 
@@ -89,7 +89,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `features` | The 15 features |
 | `candidate_pool` | The pool the selector chooses from |
 | `point_selection/pool_selector` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
-| `point_selection/prepared_pool` | `prepare_pool`: arc lengths, where-at probes and the range coverage model |
+| `point_selection/prepared_pool` | `PoolScoringInputs` and `prepare_pool`: arc lengths, where-at probes and the range coverage model |
 | `point_selection/segment_scores` | `SegmentScores` of the segment between two knots (`detail`, internal) |
 | `point_selection/point_selection` | The selector applied to every trajectory (`select_points`) |
 | `student_model` | Model file and both MLPs |

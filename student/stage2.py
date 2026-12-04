@@ -19,14 +19,15 @@ LEARNING_RATE = 2e-3
 MIN_LEARNING_RATE = 1e-4
 WEIGHT_DECAY = 1e-4
 BATCH_SIZE = 1024
+TIE_TOLERANCE = 1e-12
 
 
 def stage2_targets(train_dir: Path, share: float, budgets: np.ndarray, num_presets: int):
     """Best-preset targets (ties split uniformly) for trajectories whose preset choice matters."""
     scores = np.fromfile(train_dir / f"preset_scores_{share:g}.bin", dtype=np.float64).reshape(-1, num_presets)
     best, worst = scores.max(axis=1), scores.min(axis=1)
-    active = (budgets > 2) & (best - worst > 1e-15)
-    ties = (scores[active] >= best[active, None] - 1e-12).astype(np.float64)
+    active = (budgets > 2) & (best - worst > TIE_TOLERANCE)
+    ties = (scores[active] >= best[active, None] - TIE_TOLERANCE).astype(np.float64)
     return active, ties / ties.sum(axis=1, keepdims=True), scores
 
 

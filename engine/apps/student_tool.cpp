@@ -21,6 +21,7 @@
 #include "backend/engine/split/split.hpp"
 #include "backend/engine/student/point_selection/point_selection.hpp"
 #include "backend/engine/student/point_selection/pool_selector.hpp"
+#include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/student.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"

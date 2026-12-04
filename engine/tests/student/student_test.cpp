@@ -2,6 +2,7 @@
 #include "backend/engine/student/candidate_pool.hpp"
 #include "backend/engine/student/features.hpp"
 #include "backend/engine/student/point_selection/pool_selector.hpp"
+#include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/range_sampler.hpp"
 #include "backend/engine/student/student.hpp"
 

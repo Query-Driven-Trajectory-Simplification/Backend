@@ -7,6 +7,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 namespace student {
 
@@ -42,6 +43,17 @@ std::vector<MlpLayer> read_layers(std::istream &in) {
         }
     }
     return layers;
+}
+
+void check_layers(std::span<const MlpLayer> layers, std::uint32_t in_dim, std::uint32_t out_dim) {
+    std::uint32_t expected = in_dim;
+    for (const auto &layer : layers) {
+        if (layer.in_dim != expected)
+            throw std::runtime_error("student model layer sizes do not chain");
+        expected = layer.out_dim;
+    }
+    if (layers.empty() || expected != out_dim)
+        throw std::runtime_error("student model output size does not match its header");
 }
 
 void layer_norm_silu(std::span<float> values, std::span<const float> gamma,
@@ -109,6 +121,11 @@ StudentModel load_model(const std::filesystem::path &path) {
     model.s2_layers = read_layers(in);
     const auto fixed = read_floats(in, 3);
     std::ranges::copy(fixed, model.fixed_weights.begin());
+    if (in.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("trailing bytes in student model: " + path.string());
+
+    check_layers(model.s1_layers, model.s1_in_dim, model.num_anchors);
+    check_layers(model.s2_layers, model.s2_in_dim, model.num_presets);
     return model;
 }
 
@@ -145,9 +162,9 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
                                                       std::span<const std::size_t> lengths,
                                                       std::span<const std::size_t> budgets) {
     const std::size_t num_trajs = feats.num_trajs;
-    const std::size_t num_features = model.s1_in_dim;
+    const std::size_t num_features = feats.feature_names.size();
     const std::size_t num_presets = model.num_presets;
-    if (feats.feature_names.size() + 2 != model.s2_in_dim)
+    if (num_features + 2 != model.s2_in_dim)
         throw std::invalid_argument("student model expects a different feature count");
 
     std::vector<SelectorWeights> weights_out(num_trajs);
