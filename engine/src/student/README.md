@@ -9,10 +9,10 @@ It splits the problem the way the teacher's ablation splits its gain: allocation
 per-trajectory choice of points.
 
 1. **Budgets (Stage 1).** An MLP maps 15 features to a decreasing log marginal-value curve per
-   trajectory. Water-filling at one price gives budgets with the exact total. Training runs
-   through the water-filling (bisection, then an implicit-function step for the gradient) so the
-   curves reproduce the teacher's budgets at every training share at once; other shares come from
-   the same curves.
+   trajectory. Training jointly learns one cutoff price per training share with standard
+   backpropagation so the curves reproduce the teacher's budgets at every training share at once.
+   At inference time, binary search (`water_filling.cpp`) finds the single price that hits any
+   target budget exactly, including unseen shares.
 2. **Points (Stage 2 + selector).** A selector (`pool_selector.cpp`) inserts points greedily
    on a candidate pool by `w_geo * shape + w_wa * where-at + w_rng * range`, then polishes knots.
    An MLP picks the weights per trajectory as a mixture of presets. Picking a single preset, or
