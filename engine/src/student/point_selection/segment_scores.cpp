@@ -9,7 +9,7 @@ namespace student::detail {
 
 namespace {
 
-// The where-at tolerance ramp, used for both the where-at and the arc shape term
+// The where-at tolerance ramp
 inline double ramp_unit(double dist_m, const SelectorShape &shape) {
     return std::clamp((shape.max_tolerance_m - dist_m) /
                           (shape.max_tolerance_m - shape.min_tolerance_m),
@@ -30,13 +30,10 @@ eval_segment_scores(const core::TrajectoryView &traj, std::span<const std::size_
     const double seg_dx = bx - ax, seg_dy = by - ay;
 
     double max_dev = 0.0;
-    double arc_sum = 0.0;
     double l1_sum = 0.0;
-    double prev_ramp = 1.0;
     double prev_dist = 0.0;
     for (std::size_t pool_pos = start_pos + 1; pool_pos <= end_pos; ++pool_pos) {
         const double arc_step = arc_pool[pool_pos] - arc_pool[pool_pos - 1];
-        double ramp = 1.0;
         double dist = 0.0;
         if (pool_pos < end_pos) {
             const std::size_t pt_idx = pool[pool_pos];
@@ -44,16 +41,11 @@ eval_segment_scores(const core::TrajectoryView &traj, std::span<const std::size_
                 traj.x[pt_idx], traj.y[pt_idx], ax, ay, bx, by));
             if (dist > max_dev)
                 max_dev = dist;
-            ramp = ramp_unit(dist, shape);
         }
-        if (arc_step > 0.0) {
-            arc_sum += arc_step * 0.5 * (prev_ramp + ramp);
+        if (arc_step > 0.0)
             l1_sum += arc_step * 0.5 * (prev_dist + dist);
-        }
-        prev_ramp = ramp;
         prev_dist = dist;
     }
-    scores.shape_arc_sum = arc_sum;
     scores.ped_l1_sum = l1_sum;
     scores.max_dev = max_dev;
 

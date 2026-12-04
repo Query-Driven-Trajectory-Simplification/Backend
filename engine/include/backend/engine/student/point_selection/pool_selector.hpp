@@ -12,7 +12,7 @@ namespace student {
 
 // Relative weights of the selector's three terms; only their ratios matter
 struct SelectorWeights {
-    double w_geo = 1.0; // shape: perpendicular deviation, L1 area and arc ramp (kNN, join proxy)
+    double w_geo = 1.0; // shape: mean and max perpendicular deviation (kNN, join proxy)
     double w_wa = 1.0;  // where-at ramp on probes along the trajectory
     double w_rng = 1.0; // sampled range boxes newly covered
 };

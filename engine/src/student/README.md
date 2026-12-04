@@ -47,10 +47,10 @@ Knobs:
   nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
 - `tau`: 0.003 (`TAU` in `student/stage2.py`), selected on pseudo split 1001 (the real query pool
   never read) from {0.001, 0.003, 0.01, 0.03}, then frozen; J4 was flat across that range;
-- Stage 1 training settings, the 15 features, the pool and sampler constants and the selector's
-  shape mix (the `k*` constants in `point_selection/pool_selector.cpp`: `150 m`, `35 m`, `0.5 / 0.3 / 0.2 / 0.4`
-  for insertion and `0.4 / 0.35 / 0.35 / 0.25` for the polish): set during development on pseudo
-  split 1001. The shape mix matters: replacing it with the teacher's shape term cost about 0.04 J4.
+- Stage 1 training settings, the 15 features, and the pool and sampler constants: set during
+  development on pseudo split 1001. The selector's shape term is the mean plus max perpendicular
+  error normalized by `max_tolerance_m` (replacing it with the teacher's global shape term cost
+  about 0.04 J4).
 
 ## Evaluation rows (`student_tool eval`)
 

@@ -89,21 +89,14 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
     return probes;
 }
 
-struct RangeCoverageModel {
-    std::vector<double> unit_weights; // per uncovered box some pool point can cover
-    // Per pool position, the boxes a knot there covers
-    std::vector<std::vector<std::uint16_t>> candidate_covers;
-};
-
-RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
-                                     std::span<const std::size_t> pool,
-                                     std::span<const SampledRangeBox> boxes,
-                                     double uncovered_frac) {
-    RangeCoverageModel model;
+RangeCoverage build_range_coverage(const core::TrajectoryView &traj,
+                                   std::span<const std::size_t> pool,
+                                   std::span<const SampledRangeBox> boxes, double uncovered_frac) {
+    RangeCoverage coverage;
     const std::size_t pool_size = pool.size();
-    model.candidate_covers.resize(pool_size);
+    coverage.boxes_covered_by.resize(pool_size);
     if (pool_size == 0 || boxes.empty())
-        return model; // no uncovered boxes: the budget goes to shape and where-at
+        return coverage; // no uncovered boxes: the budget goes to shape and where-at
 
     const std::size_t num_boxes = std::min<std::size_t>(boxes.size(), 65000);
     double box_weight_sum = 0.0;
@@ -111,7 +104,7 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
         const auto &sampled_box = boxes[box_idx];
         const auto &box = sampled_box.box;
         bool is_covered = false;
-        const auto unit_id = static_cast<std::uint16_t>(model.unit_weights.size());
+        const auto unit_id = static_cast<std::uint16_t>(coverage.box_weight.size());
         for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos) {
             const std::size_t pt_idx = pool[pool_pos];
             const std::int64_t pt_t = traj.t[pt_idx];
@@ -121,21 +114,21 @@ RangeCoverageModel build_range_model(const core::TrajectoryView &traj,
                 break;
             const double pt_x = traj.x[pt_idx], pt_y = traj.y[pt_idx];
             if (pt_x >= box.x_min && pt_x <= box.x_max && pt_y >= box.y_min && pt_y <= box.y_max) {
-                model.candidate_covers[pool_pos].push_back(unit_id);
+                coverage.boxes_covered_by[pool_pos].push_back(unit_id);
                 is_covered = true;
             }
         }
         if (is_covered) {
-            model.unit_weights.push_back(sampled_box.weight);
+            coverage.box_weight.push_back(sampled_box.weight);
             box_weight_sum += sampled_box.weight;
         }
     }
     if (box_weight_sum > 1e-9) {
         const double box_scale = std::clamp(uncovered_frac, 0.0, 1.0) / box_weight_sum;
-        for (double &weight : model.unit_weights)
+        for (double &weight : coverage.box_weight)
             weight *= box_scale;
     }
-    return model;
+    return coverage;
 }
 
 RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::size_t> pool) {
@@ -177,19 +170,6 @@ WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,
     return where_at;
 }
 
-RangeCoverage range_coverage(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
-                             std::span<const SampledRangeBox> uncovered_boxes,
-                             double uncovered_fraction) {
-    RangeCoverageModel range_model =
-        build_range_model(traj, pool, uncovered_boxes, uncovered_fraction);
-    std::vector<double> box_weights = std::move(range_model.unit_weights);
-    auto boxes_covered = std::move(range_model.candidate_covers);
-
-    RangeCoverage coverage = {.box_weight = std::move(box_weights),
-                              .boxes_covered_by = boxes_covered};
-    return coverage;
-}
-
 } // namespace
 
 PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
@@ -202,7 +182,7 @@ PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const
 
     scoring_inputs.arc = build_route_arc(traj, pool);
     scoring_inputs.where_at = build_where_at_probes(traj, pool, shape);
-    scoring_inputs.range = range_coverage(traj, pool, uncov_boxes, uncov_frac);
+    scoring_inputs.range = build_range_coverage(traj, pool, uncov_boxes, uncov_frac);
     return scoring_inputs;
 }
 

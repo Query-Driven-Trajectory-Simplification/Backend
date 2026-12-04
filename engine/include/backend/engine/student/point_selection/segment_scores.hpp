@@ -10,10 +10,9 @@ namespace student::detail {
 
 // Over the pool points between two knots, not every original point
 struct SegmentScores {
-    double shape_arc_sum = 0.0; // trapezoidal arc-weighted ramp of perpendicular error
-    double ped_l1_sum = 0.0;    // trapezoidal arc-weighted perpendicular error (m * m)
-    double max_dev = 0.0;       // max perpendicular distance (m)
-    double wa_sum = 0.0;        // sum of ramp_unit over probes in [t_a, t_b)
+    double ped_l1_sum = 0.0; // trapezoidal arc-weighted perpendicular error (m * m)
+    double max_dev = 0.0;    // max perpendicular distance (m)
+    double wa_sum = 0.0;     // sum of ramp_unit over probes in [t_a, t_b)
 };
 
 SegmentScores

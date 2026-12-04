@@ -209,5 +209,5 @@ TEST(StudentTest, SelectOnPoolOutputIsUnchanged) {
     }
     EXPECT_EQ(selections, 480U);
     EXPECT_GT(boxes_seen, 0U);
-    EXPECT_EQ(hash, 1852277294796186639ULL) << "hash " << hash;
+    EXPECT_EQ(hash, 1690670638907651774ULL) << "hash " << hash;
 }
