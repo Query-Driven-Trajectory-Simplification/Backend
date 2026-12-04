@@ -34,7 +34,8 @@ std::vector<std::size_t> trivial_selection(std::size_t traj_len, std::span<const
     if (budget <= 2 || pool.size() <= 2)
         return std::vector<std::size_t>{0, traj_len - 1};
 
-    // case: budget is larger than pool, moves all pool indices into kept, and then takes from original
+    // case: budget is larger than pool, moves all pool indices into kept, and then takes from
+    // original
     std::vector<std::size_t> kept_indices(pool.begin(), pool.end());
     for (std::size_t idx = 1; idx + 1 < traj_len && kept_indices.size() < budget; ++idx)
         if (!std::ranges::binary_search(pool, idx))
@@ -53,8 +54,9 @@ struct SelectionState {
     std::vector<std::uint16_t> cover_counts;
 
     SegmentScores score_segment(std::size_t start_pos, std::size_t end_pos) const {
-        return detail::eval_segment_scores(traj, pool, prepared.arc.metres_at, prepared.where_at.points,
-                                           prepared.where_at.first_at_or_after, shape, start_pos, end_pos);
+        return detail::eval_segment_scores(
+            traj, pool, prepared.arc.metres_at, prepared.where_at.points,
+            prepared.where_at.first_at_or_after, shape, start_pos, end_pos);
     }
     void add_cover(std::size_t pool_pos) {
         for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
@@ -370,10 +372,10 @@ std::vector<std::size_t> select_on_pool(const core::TrajectoryView &traj,
                                         double uncov_frac) {
     if (!needs_search(traj.size(), pool.size(), budget))
         return trivial_selection(traj.size(), pool, budget);
-    const PoolScoringInputs prepared = prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
-    
-    
-    return select_on_pool(traj, pool, prepared, budget, weights, shape);
+    const PoolScoringInputs scoring_inputs =
+        prepare_pool(traj, pool, shape, uncov_boxes, uncov_frac);
+
+    return select_on_pool(traj, pool, scoring_inputs, budget, weights, shape);
 }
 
 } // namespace student

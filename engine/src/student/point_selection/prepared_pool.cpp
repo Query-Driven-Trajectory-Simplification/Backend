@@ -20,6 +20,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
     const std::size_t traj_len = traj.size();
     if (traj_len < 2)
         return {};
+
     const double start_t = static_cast<double>(traj.t.front());
     const double end_t = static_cast<double>(traj.t.back());
     if (end_t <= start_t)
@@ -179,11 +180,13 @@ WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,
 RangeCoverage range_coverage(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
                              std::span<const SampledRangeBox> uncovered_boxes,
                              double uncovered_fraction) {
-    RangeCoverageModel range_model = build_range_model(traj, pool, uncovered_boxes, uncovered_fraction);
+    RangeCoverageModel range_model =
+        build_range_model(traj, pool, uncovered_boxes, uncovered_fraction);
     std::vector<double> box_weights = std::move(range_model.unit_weights);
     auto boxes_covered = std::move(range_model.candidate_covers);
 
-    RangeCoverage coverage = {.box_weight = std::move(box_weights),.boxes_covered_by = boxes_covered};
+    RangeCoverage coverage = {.box_weight = std::move(box_weights),
+                              .boxes_covered_by = boxes_covered};
     return coverage;
 }
 

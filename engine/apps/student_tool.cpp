@@ -379,11 +379,10 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
             }
             const bool need_prepare = budget < input_ctx.pools[i].size() && budget < traj.size();
             const student::PoolScoringInputs prepared =
-                need_prepare
-                    ? student::prepare_pool(traj, input_ctx.pools[i], input_ctx.shape,
-                                            input_ctx.range.uncov_boxes[i],
-                                            input_ctx.range.uncov_frac[i])
-                    : student::PoolScoringInputs{};
+                need_prepare ? student::prepare_pool(traj, input_ctx.pools[i], input_ctx.shape,
+                                                     input_ctx.range.uncov_boxes[i],
+                                                     input_ctx.range.uncov_frac[i])
+                             : student::PoolScoringInputs{};
             std::vector<std::vector<std::size_t>> seen;
             std::vector<double> seen_score;
             for (std::size_t p = 0; p < num_presets; ++p) {
