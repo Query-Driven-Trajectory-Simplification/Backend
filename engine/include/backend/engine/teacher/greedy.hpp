@@ -83,7 +83,7 @@ class Greedy {
     std::vector<double> m_probe_t, m_probe_x, m_probe_y; // i's where-at probes, by time
     double m_probe_weight = 0;                           // scaled J_T weight of each probe
     double m_min_tolerance = 0, m_max_tolerance = 0;
-    double m_min_shape = 25.0, m_max_shape = 200.0;
+    double m_min_shape, m_max_shape;
     double m_arc_shape_weight = 0; // scaled J_T weight of the arc-shape half of Shape
 };
 

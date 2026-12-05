@@ -1334,70 +1334,76 @@ void KnnState::watch(std::span<const std::vector<core::TrajectoryView>> versions
         }
 }
 
-double KnnState::propose_bounded(std::size_t i, const core::TrajectoryView &candidate, double reach,
-                                 double beat) const {
-    const auto &watchers = m_watchers[i];
+double KnnState::propose_bounded(std::size_t traj_idx, const core::TrajectoryView &candidate,
+                                 double max_distance_change_m, double gain_to_beat) const {
+    const auto &watchers = m_watchers[traj_idx];
     if (watchers.empty() || m_valid == 0 || m_objective.scale(Objective::Knn) <= 0.0)
         return 0.0;
     const std::size_t k = m_objective.workloads().k;
     const bool continuous = m_objective.workloads().frechet == query::FrechetVariant::Continuous;
-    // Clear of the k-th place by more than the stored distances' error
-    constexpr double margin = 2.5 * kKnnDistanceError;
-    const bool prune = std::isfinite(beat);
-    long optimistic = 0;
+    constexpr double ranking_margin_m = 2.5 * kKnnDistanceError;
+    const bool prune = std::isfinite(gain_to_beat);
+    long max_hit_gain = 0;
     if (prune) {
-        for (const auto &[e, position] : watchers) {
-            const auto inside = hits(e, position, -1.0);
-            const auto outside = hits(e, position, std::numeric_limits<double>::infinity());
-            optimistic +=
-                static_cast<long>(std::max(inside, outside)) - static_cast<long>(m_hits[e]);
+        for (const auto &[query_idx, position] : watchers) {
+            const auto hits_if_inside = hits(query_idx, position, -1.0);
+            const auto hits_if_outside =
+                hits(query_idx, position, std::numeric_limits<double>::infinity());
+            max_hit_gain += static_cast<long>(std::max(hits_if_inside, hits_if_outside)) -
+                            static_cast<long>(m_hits[query_idx]);
         }
-        if (value(optimistic) < beat - kBoundSlack)
-            return value(optimistic);
+        if (value(max_hit_gain) < gain_to_beat - kBoundSlack)
+            return value(max_hit_gain);
     }
-    long change = 0;
-    for (const auto &[e, position] : watchers) {
-        const auto inside = hits(e, position, -1.0);
-        const auto outside = hits(e, position, std::numeric_limits<double>::infinity());
-        const long cur = static_cast<long>(m_hits[e]);
-        std::size_t now = inside;
-        if (inside != outside) {
-            // The k-th distance among the others, from the ranking (it has k + 1 entries here):
-            // the (k + 1)-th overall if i is in the top k, else the k-th. i is in clearly below
-            // it, out clearly above
-            const auto &rank = m_rank[e];
+    long total_hit_gain = 0;
+    for (const auto &[query_idx, position] : watchers) {
+        const auto hits_if_inside = hits(query_idx, position, -1.0);
+        const auto hits_if_outside =
+            hits(query_idx, position, std::numeric_limits<double>::infinity());
+        const long current_hits = static_cast<long>(m_hits[query_idx]);
+        std::size_t candidate_hits = hits_if_inside;
+        if (hits_if_inside != hits_if_outside) {
+            // Exclude the replaced trajectory when choosing the competing neighbor.
+            const auto &rank = m_rank[query_idx];
             const bool in_top =
                 std::find(rank.begin(), rank.begin() + static_cast<std::ptrdiff_t>(k),
                           static_cast<std::uint32_t>(position)) !=
                 rank.begin() + static_cast<std::ptrdiff_t>(k);
-            const double kth = m_distance[e][rank[in_top ? k : k - 1]];
-            // |d(query, candidate) - d(query, current)| <= reach for continuous Fréchet; the stored
-            // key is the current distance rounded up to the grid
-            const double at = m_distance[e][position];
-            if (continuous && kth - margin > 0 &&
-                at + reach <= (kth - margin) * (1.0 - kCertificateMargin))
-                now = inside;
-            else if (continuous && at - 2.0 * kKnnDistanceError - reach >
-                                       (kth + margin) * (1.0 + kCertificateMargin))
-                now = outside;
-            else if (kth - margin > 0 && m_objective.original_within(e, candidate, kth - margin))
-                now = inside;
-            else if (!m_objective.original_within(e, candidate, kth + margin))
-                now = outside;
+            const double competitor_cutoff_m = m_distance[query_idx][rank[in_top ? k : k - 1]];
+            const double inside_cutoff_m = competitor_cutoff_m - ranking_margin_m;
+            const double outside_cutoff_m = competitor_cutoff_m + ranking_margin_m;
+            // The stored distance is rounded up to the ranking grid.
+            const double current_distance_m = m_distance[query_idx][position];
+            if (continuous && inside_cutoff_m > 0 &&
+                current_distance_m + max_distance_change_m <=
+                    inside_cutoff_m * (1.0 - kCertificateMargin))
+                candidate_hits = hits_if_inside;
+            else if (continuous &&
+                     current_distance_m - 2.0 * kKnnDistanceError - max_distance_change_m >
+                         outside_cutoff_m * (1.0 + kCertificateMargin))
+                candidate_hits = hits_if_outside;
+            else if (inside_cutoff_m > 0 &&
+                     m_objective.original_within(query_idx, candidate, inside_cutoff_m))
+                candidate_hits = hits_if_inside;
+            else if (!m_objective.original_within(query_idx, candidate, outside_cutoff_m))
+                candidate_hits = hits_if_outside;
             else
-                now = hits(e, position,
-                           query::knn_distance(m_objective.db().trajectory(e), candidate,
-                                               m_objective.workloads().frechet));
+                candidate_hits =
+                    hits(query_idx, position,
+                         query::knn_distance(m_objective.db().trajectory(query_idx), candidate,
+                                             m_objective.workloads().frechet));
         }
-        const long actual = static_cast<long>(now) - cur;
-        change += actual;
+        const long query_hit_gain = static_cast<long>(candidate_hits) - current_hits;
+        total_hit_gain += query_hit_gain;
         if (prune) {
-            optimistic += actual - (static_cast<long>(std::max(inside, outside)) - cur);
-            if (value(optimistic) < beat - kBoundSlack)
-                return value(optimistic);
+            max_hit_gain +=
+                query_hit_gain -
+                (static_cast<long>(std::max(hits_if_inside, hits_if_outside)) - current_hits);
+            if (value(max_hit_gain) < gain_to_beat - kBoundSlack)
+                return value(max_hit_gain);
         }
     }
-    return value(change);
+    return value(total_hit_gain);
 }
 
 std::vector<double> KnnState::stored(std::size_t i) const {
