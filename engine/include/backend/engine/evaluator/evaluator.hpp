@@ -25,7 +25,6 @@ struct Workloads {
     std::span<const query::JoinWorkload> join_grid = {};
 };
 
-// Kendall's tau is in [-1, 1] and the others in [0, 1], or NaN if it could not be computed
 struct Scoretable {
     KnnScores knn;
     double range_recall;

@@ -759,7 +759,7 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
             std::size_t accepted = 0;
             for (std::size_t pair_idx = 0; pair_idx < pair_count; ++pair_idx) {
                 const auto [seller, buyer] = pairs[pair_idx];
-                auto old_kept = kept[seller];
+                auto previous_kept = kept[seller];
                 auto previous_knn_distances = knn.stored(seller);
                 const double previous_separable_score = separable[seller];
                 const double previous_deviation_m = state_error[seller];
@@ -799,14 +799,14 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                     value += seller_gain + buyer_gain;
                     ++accepted;
                 } else {
-                    PreparedTrajectory old_prepared(db.trajectory(seller), old_kept);
-                    const auto old_view = old_prepared.view();
-                    join.apply(join.propose(seller, old_view));
-                    range.apply(range.propose(seller, old_view));
+                    PreparedTrajectory previous_prepared(db.trajectory(seller), previous_kept);
+                    const auto previous_view = previous_prepared.view();
+                    join.apply(join.propose(seller, previous_view));
+                    range.apply(range.propose(seller, previous_view));
                     knn.apply(seller, previous_knn_distances);
-                    owned[seller] = std::move(old_prepared);
+                    owned[seller] = std::move(previous_prepared);
                     state[seller] = owned[seller].view();
-                    kept[seller] = std::move(old_kept);
+                    kept[seller] = std::move(previous_kept);
                     separable[seller] = previous_separable_score;
                     state_error[seller] = previous_deviation_m;
                 }
