@@ -552,9 +552,10 @@ simplified.
   objective keeps a reference to it. Prints the pair counts and floors.
 - **Output:** a ready teacher. It can't be copied, since that would break the reference.
 
-### `Teacher::run(total_budget, arms)` — public, the main entry
+### `Teacher::run(total_budget, arms, trace)` — public, the main entry
 
-- **Input:** the total point budget for this share, and the arm names to produce.
+- **Input:** the total point budget for this share, the arm names to produce, and optionally a
+  `Trace` to fill.
 - **Computation:**
   1. Rejects unknown arm names.
   2. `equal_budgets` = equal budgets per trajectory (the engine's size^α allocator with α = 0).
@@ -570,6 +571,11 @@ simplified.
      trajectories each method won. `timed` prints step durations.
 - **Output:** one `Arm` per requested name, in the requested order. Each keeps exactly
   `total_budget` points, because every candidate keeps exactly its trajectory's budget.
+- **Trace:** when given, it records what the run chose, for the Travis frontend: caps, equal,
+  RDP, curve and final budgets; each trajectory's recipe after `BUDGET_CHOICE` and the loop; the
+  value curves (best and RDP alone); one step per arm (exact J_T and normalised terms), loop pass
+  and refine or trade round (running J_T); and every accepted switch, knot move and trade. The
+  arms are the same with or without it.
 
 ### `make_candidates(objective, budgets, caps, makers, selected)` — internal
 
@@ -608,12 +614,12 @@ simplified.
 - **Computation:** `method[b − 2]` for each trajectory. Throws if a budget is off its curve.
 - **Output:** `Methods` at the supplied budgets.
 
-### `Search(db, objective, candidates, method)` and `run(seed)` — internal
+### `Search(db, objective, candidates, method)` and `run(seed, trace)` — internal
 
 The loop described above. The constructor prepares every distinct candidate and builds the
 trackers; `run` updates them in place, so it runs once.
 
-### `refine_points(db, objective, caps, makers, kept, value, reused)` — internal
+### `refine_points(db, objective, caps, makers, kept, value, reused, trace)` — internal
 
 - **Why:** recipe selection fixes knots to one of five templates and budgets to the initial curve
   allocation; `refine_points` frees individual knots and rebalances per-trajectory budgets directly
@@ -647,6 +653,19 @@ trackers; `run` updates them in place, so it runs once.
   - Per budget share, after the regular algorithms, `teacher_model->run` produces the arms. Each
     goes through the same `evaluate` lambda: materialise, score on the held-out workloads, print,
     and export as `<ARM>_<share>pct`.
+  - With `export_results`, `io::export_teacher_trace` writes the run's `Trace` per share:
+
+    | File | One row per |
+    |---|---|
+    | `teacher_trajectories_<share>pct` | trajectory: points, cap, equal, RDP, curve and final budget, recipe at choice and after the loop |
+    | `teacher_curves_<share>pct` | trajectory and budget: best value, its recipe, RDP's value |
+    | `teacher_steps_<share>pct` | arm, loop pass or refine/trade round: J_T, exact or running, moves kept of offered, seconds, normalised terms |
+    | `teacher_moves_<share>pct` | accepted recipe switch, knot move or trade: trajectory, seller, recipes, gain |
+
+  - With `export_results`, every dataset also gets `timing_<dataset>.parquet`: seconds per stage
+    (`allocation` and `simplify` for baselines, `features`, `budgets`, `weights` and `points` for
+    `STUDENT`). Teacher arms get each finished step's seconds since the run started, so they leave
+    out building or loading the training workloads.
 
 ## Tests
 

@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace pipeline {
@@ -42,6 +43,8 @@ struct Config {
     struct StudentConfig {
         int rb_passes = 2;
         std::vector<double> train_shares{0.0025, 0.01, 0.02};
+        // A trained model: the pipeline then scores STUDENT at every budget share
+        std::optional<std::filesystem::path> model;
     } student;
 };
 

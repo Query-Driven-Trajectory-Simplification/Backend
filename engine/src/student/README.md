@@ -50,6 +50,15 @@ Knobs:
   error normalized by `max_tolerance_m`. It stays linear in the deviation: on pseudo split 1001,
   the teacher's ramped shape term cost about 0.04 J4 against the earlier linear mix.
 
+## In the pipeline
+
+Set `student.model` in the config to a trained model. The pipeline then scores `STUDENT_<share>pct`
+at every budget share and, with `export_results`, writes `student_trajectories_<share>pct.parquet`
+(each trajectory's predicted budget and selector weights). `train_student.py` writes the loss per
+epoch of both stages to `<model>.training.csv`; the pipeline copies it to
+`student_training.csv` in the export directory. The pipeline's database includes the half the
+model was trained on, so these scores are not held out.
+
 ## Evaluation rows (`student_tool eval`)
 
 | Row | Budgets | Points |

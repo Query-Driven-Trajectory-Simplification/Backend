@@ -35,6 +35,13 @@ def load_export(export_dir: Path):
     return np.nan_to_num(features, nan=0.0, posinf=0.0, neginf=0.0), lengths, budgets, presets
 
 
+def write_history(out_model: Path, histories: dict[str, list[tuple[float, float]]]) -> None:
+    lines = ["stage,epoch,loss,learning_rate"]
+    for stage, history in histories.items():
+        lines += [f"{stage},{epoch},{loss:.8g},{lr:.8g}" for epoch, (loss, lr) in enumerate(history, 1)]
+    out_model.with_name(out_model.name + ".training.csv").write_text("\n".join(lines) + "\n")
+
+
 def train_and_export(
     train_dir: Path,
     out_model: Path,
@@ -45,9 +52,9 @@ def train_and_export(
     device = "cuda" if torch.cuda.is_available() else "cpu"
     features, lengths, budgets, presets = load_export(train_dir)
     t_start = time.perf_counter()
-    budget_net, s1_mean, s1_std = train_stage1(features, lengths, budgets, epochs_s1, seed, device)
+    budget_net, s1_mean, s1_std, s1_history = train_stage1(features, lengths, budgets, epochs_s1, seed, device)
     t_stage1 = time.perf_counter()
-    weight_net, s2_mean, s2_std, fixed_preset = train_stage2(
+    weight_net, s2_mean, s2_std, fixed_preset, s2_history = train_stage2(
         train_dir, features, lengths, budgets, len(presets), epochs_s2, seed, device
     )
     t_stage2 = time.perf_counter()
@@ -55,6 +62,7 @@ def train_and_export(
         out_model, budget_net, s1_mean, s1_std, weight_net, s2_mean, s2_std,
         np.log(presets).astype(np.float32), presets[fixed_preset].astype(np.float32),
     )
+    write_history(out_model, {"stage1": s1_history, "stage2": s2_history})
     print(
         f"Saved {out_model} ({out_model.stat().st_size / 1024:.1f} KB) | "
         f"fixed preset {presets[fixed_preset].tolist()} | S1 {t_stage1 - t_start:.1f}s, S2 {t_stage2 - t_stage1:.1f}s"

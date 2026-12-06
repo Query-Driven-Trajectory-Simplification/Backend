@@ -6,6 +6,10 @@
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
 
+#include <array>
+#include <cmath>
+#include <format>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -223,6 +227,214 @@ void export_trajectories(const std::filesystem::path &dir, std::string_view name
                          const core::TrajectoryDb &database) {
     const auto filename = "trajectories_" + std::string(name);
     write_trajectory_parquet(database, dir / (filename + ".parquet"));
+}
+
+namespace {
+
+void replace_parquet(const std::shared_ptr<arrow::Table> &table,
+                     const std::filesystem::path &path) {
+    auto partial = path;
+    partial += ".partial";
+    write_parquet(table, partial);
+    std::filesystem::rename(partial, path);
+}
+
+void append_recipe(arrow::StringBuilder &builder, const std::vector<int> &recipes, std::size_t i) {
+    if (i < recipes.size() && recipes[i] >= 0)
+        check_arrow(builder.Append(std::string(teacher::kRecipes[recipes[i]])));
+    else
+        check_arrow(builder.AppendNull());
+}
+
+void append_recipe(arrow::StringBuilder &builder, int recipe) {
+    append_recipe(builder, std::vector<int>{recipe}, 0);
+}
+
+void append_budget(arrow::Int32Builder &builder, const std::vector<std::size_t> &budgets,
+                   std::size_t i) {
+    if (i < budgets.size())
+        check_arrow(builder.Append(static_cast<std::int32_t>(budgets[i])));
+    else
+        check_arrow(builder.AppendNull());
+}
+
+void append_value(arrow::DoubleBuilder &builder, double value) {
+    check_arrow(std::isnan(value) ? builder.AppendNull() : builder.Append(value));
+}
+
+void write_teacher_trajectories(const core::TrajectoryDb &database, const teacher::Trace &trace,
+                                const std::filesystem::path &path) {
+    arrow::Int32Builder ids, points, caps, equal, rdp, allocated, final_budget;
+    arrow::StringBuilder choice, loop;
+    for (std::size_t i = 0; i < database.size(); ++i) {
+        const auto trajectory = database.trajectory(i);
+        check_arrow(ids.Append(trajectory.trajectory_id));
+        check_arrow(points.Append(static_cast<std::int32_t>(trajectory.size())));
+        append_budget(caps, trace.caps, i);
+        append_budget(equal, trace.equal_budgets, i);
+        append_budget(rdp, trace.rdp_budgets, i);
+        append_budget(allocated, trace.budgets, i);
+        append_budget(final_budget, trace.final_budgets, i);
+        append_recipe(choice, trace.choice, i);
+        append_recipe(loop, trace.loop, i);
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("trajectory_id", arrow::int32()), arrow::field("points", arrow::int32()),
+         arrow::field("cap", arrow::int32()), arrow::field("equal_budget", arrow::int32()),
+         arrow::field("rdp_budget", arrow::int32()), arrow::field("budget", arrow::int32()),
+         arrow::field("final_budget", arrow::int32()), arrow::field("choice_recipe", arrow::utf8()),
+         arrow::field("loop_recipe", arrow::utf8())});
+    replace_parquet(arrow::Table::Make(schema, {unwrap(ids.Finish()), unwrap(points.Finish()),
+                                                unwrap(caps.Finish()), unwrap(equal.Finish()),
+                                                unwrap(rdp.Finish()), unwrap(allocated.Finish()),
+                                                unwrap(final_budget.Finish()),
+                                                unwrap(choice.Finish()), unwrap(loop.Finish())}),
+                    path);
+}
+
+void write_teacher_curves(const core::TrajectoryDb &database, const teacher::Trace &trace,
+                          const std::filesystem::path &path) {
+    arrow::Int32Builder ids, budgets;
+    arrow::DoubleBuilder values, rdp_values;
+    arrow::StringBuilder recipes;
+    for (std::size_t i = 0; i < trace.curves.size(); ++i) {
+        const auto id = database.trajectory(i).trajectory_id;
+        const auto &curve = trace.curves[i];
+        for (std::size_t k = 0; k < curve.value.size(); ++k) {
+            check_arrow(ids.Append(id));
+            check_arrow(budgets.Append(static_cast<std::int32_t>(k + 2)));
+            append_value(values, curve.value[k]);
+            append_recipe(recipes, curve.method[k]);
+            append_value(rdp_values,
+                         i < trace.rdp_curves.size() && k < trace.rdp_curves[i].value.size()
+                             ? trace.rdp_curves[i].value[k]
+                             : std::numeric_limits<double>::quiet_NaN());
+        }
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("trajectory_id", arrow::int32()), arrow::field("budget", arrow::int32()),
+         arrow::field("value", arrow::float64()), arrow::field("recipe", arrow::utf8()),
+         arrow::field("rdp_value", arrow::float64())});
+    replace_parquet(arrow::Table::Make(schema, {unwrap(ids.Finish()), unwrap(budgets.Finish()),
+                                                unwrap(values.Finish()), unwrap(recipes.Finish()),
+                                                unwrap(rdp_values.Finish())}),
+                    path);
+}
+
+void write_teacher_steps(const teacher::Trace &trace, const std::filesystem::path &path) {
+    static constexpr std::array<std::string_view, teacher::kTermCount> kTerms{
+        "knn", "range", "where_at", "join", "shape", "margin"};
+    arrow::StringBuilder stages;
+    arrow::Int32Builder rounds, candidates, accepted;
+    arrow::DoubleBuilder j_t, seconds;
+    arrow::BooleanBuilder exact;
+    std::array<arrow::DoubleBuilder, teacher::kTermCount> terms;
+    for (const auto &step : trace.steps) {
+        check_arrow(stages.Append(step.stage));
+        check_arrow(rounds.Append(static_cast<std::int32_t>(step.round)));
+        append_value(j_t, step.j_t);
+        check_arrow(exact.Append(step.exact));
+        check_arrow(candidates.Append(static_cast<std::int32_t>(step.candidates)));
+        check_arrow(accepted.Append(static_cast<std::int32_t>(step.accepted)));
+        check_arrow(seconds.Append(step.seconds));
+        for (std::size_t k = 0; k < terms.size(); ++k)
+            append_value(terms[k],
+                         step.terms ? (*step.terms)[k] : std::numeric_limits<double>::quiet_NaN());
+    }
+    arrow::FieldVector fields{
+        arrow::field("stage", arrow::utf8()),       arrow::field("round", arrow::int32()),
+        arrow::field("j_t", arrow::float64()),      arrow::field("exact", arrow::boolean()),
+        arrow::field("candidates", arrow::int32()), arrow::field("accepted", arrow::int32()),
+        arrow::field("seconds", arrow::float64())};
+    std::vector<std::shared_ptr<arrow::Array>> columns{
+        unwrap(stages.Finish()), unwrap(rounds.Finish()),     unwrap(j_t.Finish()),
+        unwrap(exact.Finish()),  unwrap(candidates.Finish()), unwrap(accepted.Finish()),
+        unwrap(seconds.Finish())};
+    for (std::size_t k = 0; k < terms.size(); ++k) {
+        fields.push_back(arrow::field(std::string(kTerms[k]), arrow::float64()));
+        columns.push_back(unwrap(terms[k].Finish()));
+    }
+    replace_parquet(arrow::Table::Make(arrow::schema(fields), columns), path);
+}
+
+void write_teacher_moves(const core::TrajectoryDb &database, const teacher::Trace &trace,
+                         const std::filesystem::path &path) {
+    arrow::StringBuilder stages, from, to;
+    arrow::Int32Builder rounds, ids, partners;
+    arrow::DoubleBuilder gains;
+    for (const auto &move : trace.moves) {
+        check_arrow(stages.Append(move.stage));
+        check_arrow(rounds.Append(static_cast<std::int32_t>(move.round)));
+        check_arrow(ids.Append(database.trajectory(move.trajectory).trajectory_id));
+        check_arrow(move.partner ? partners.Append(database.trajectory(*move.partner).trajectory_id)
+                                 : partners.AppendNull());
+        append_recipe(from, move.from_recipe);
+        append_recipe(to, move.to_recipe);
+        check_arrow(gains.Append(move.gain));
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("stage", arrow::utf8()), arrow::field("round", arrow::int32()),
+         arrow::field("trajectory_id", arrow::int32()), arrow::field("seller_id", arrow::int32()),
+         arrow::field("from_recipe", arrow::utf8()), arrow::field("to_recipe", arrow::utf8()),
+         arrow::field("gain", arrow::float64())});
+    replace_parquet(arrow::Table::Make(schema, {unwrap(stages.Finish()), unwrap(rounds.Finish()),
+                                                unwrap(ids.Finish()), unwrap(partners.Finish()),
+                                                unwrap(from.Finish()), unwrap(to.Finish()),
+                                                unwrap(gains.Finish())}),
+                    path);
+}
+
+} // namespace
+
+void export_teacher_trace(const std::filesystem::path &dir, std::string_view name,
+                          const core::TrajectoryDb &database, const teacher::Trace &trace) {
+    const auto file = [&](std::string_view kind) {
+        return dir / std::format("teacher_{}_{}.parquet", kind, name);
+    };
+    write_teacher_trajectories(database, trace, file("trajectories"));
+    write_teacher_curves(database, trace, file("curves"));
+    write_teacher_steps(trace, file("steps"));
+    write_teacher_moves(database, trace, file("moves"));
+}
+
+void export_student_choices(const std::filesystem::path &dir, std::string_view name,
+                            const core::TrajectoryDb &database,
+                            std::span<const std::size_t> budgets,
+                            std::span<const student::SelectorWeights> weights) {
+    arrow::Int32Builder ids, points, budget_column;
+    arrow::DoubleBuilder geo, where_at, range;
+    for (std::size_t i = 0; i < database.size(); ++i) {
+        const auto trajectory = database.trajectory(i);
+        check_arrow(ids.Append(trajectory.trajectory_id));
+        check_arrow(points.Append(static_cast<std::int32_t>(trajectory.size())));
+        check_arrow(budget_column.Append(static_cast<std::int32_t>(budgets[i])));
+        check_arrow(geo.Append(weights[i].w_geo));
+        check_arrow(where_at.Append(weights[i].w_wa));
+        check_arrow(range.Append(weights[i].w_rng));
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("trajectory_id", arrow::int32()), arrow::field("points", arrow::int32()),
+         arrow::field("budget", arrow::int32()), arrow::field("w_geo", arrow::float64()),
+         arrow::field("w_where_at", arrow::float64()), arrow::field("w_range", arrow::float64())});
+    replace_parquet(
+        arrow::Table::Make(schema, {unwrap(ids.Finish()), unwrap(points.Finish()),
+                                    unwrap(budget_column.Finish()), unwrap(geo.Finish()),
+                                    unwrap(where_at.Finish()), unwrap(range.Finish())}),
+        dir / std::format("student_trajectories_{}.parquet", name));
+}
+
+void export_timing(const std::filesystem::path &dir, std::string_view name,
+                   std::span<const TimingStep> steps) {
+    arrow::StringBuilder stages;
+    arrow::DoubleBuilder seconds;
+    for (const auto &step : steps) {
+        check_arrow(stages.Append(step.stage));
+        check_arrow(seconds.Append(step.seconds));
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("stage", arrow::utf8()), arrow::field("seconds", arrow::float64())});
+    replace_parquet(arrow::Table::Make(schema, {unwrap(stages.Finish()), unwrap(seconds.Finish())}),
+                    dir / std::format("timing_{}.parquet", name));
 }
 
 } // namespace io
