@@ -81,8 +81,4 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
                            std::size_t depth, std::uint64_t seed,
                            const std::filesystem::path &cache_dir);
 
-// The self-kNN test workload from the cached lists: every valid database query with its k nearest
-// others. They depend on the database alone, so they are what a fresh build would give
-query::KnnWorkload self_knn_workload(const TeacherWorkloads &workloads, double p);
-
 } // namespace teacher

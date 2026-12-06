@@ -2,7 +2,7 @@
 
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/query/frechet_helper.hpp"
 #include "backend/engine/query/knn.hpp"
 
 #include <algorithm>
@@ -81,21 +81,32 @@ std::vector<KnnEntry> build_knn(const core::TrajectoryDb &db, const WorkloadConf
     return result;
 }
 
-// Positives and negatives from one self-join
+// Endpoint-compatible original pairs at eps_m, split into true matches and potential false positives
 void collect_pairs(const core::TrajectoryDb &db, double eps_m, query::FrechetVariant frechet,
                    std::vector<JoinPair> &positives, std::vector<JoinPair> &negatives) {
-    const auto join = query::generate_self_join(db, eps_m, frechet);
+    if (!std::isfinite(eps_m) || eps_m <= 0.0)
+        throw std::invalid_argument("teacher workloads: eps_m must be finite and positive");
+    const std::size_t n = db.size();
+    std::vector<std::vector<JoinPair>> pos(n), neg(n);
+    core::parallel_for(n, [&](std::size_t i) {
+        const auto a = db.trajectory(i);
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const auto b = db.trajectory(j);
+            if (query::endpoint_lower_bound(a, b) > eps_m)
+                continue;
+            const JoinPair pair{static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)};
+            if (query::frechet_within(a, b, eps_m, frechet))
+                pos[i].push_back(pair);
+            else
+                neg[i].push_back(pair);
+        }
+    });
     positives.clear();
     negatives.clear();
-    for (const auto &entry : join.entries)
-        for (const auto j : entry.candidates) {
-            const JoinPair pair{static_cast<std::uint32_t>(entry.query_index),
-                                static_cast<std::uint32_t>(j)};
-            if (std::ranges::binary_search(entry.reference, j))
-                positives.push_back(pair);
-            else
-                negatives.push_back(pair);
-        }
+    for (std::size_t i = 0; i < n; ++i) {
+        positives.insert(positives.end(), pos[i].begin(), pos[i].end());
+        negatives.insert(negatives.end(), neg[i].begin(), neg[i].end());
+    }
 }
 
 void write_pairs(std::ofstream &out, const std::vector<JoinPair> &pairs) {
@@ -299,20 +310,6 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
             throw std::runtime_error("teacher ranked cache: write failed " + tmp);
     }
     std::filesystem::rename(tmp, file);
-}
-
-query::KnnWorkload self_knn_workload(const TeacherWorkloads &workloads, double p) {
-    query::KnnWorkload result{.queries = core::TrajectoryDb({0}, {}, {}, {}, {}),
-                              .entries = {},
-                              .k = workloads.k,
-                              .p = p,
-                              .frechet = workloads.frechet,
-                              .self = true};
-    for (std::size_t e = 0; e < workloads.knn.size(); ++e)
-        if (workloads.knn[e].valid)
-            result.entries.push_back({e, std::vector<std::size_t>(workloads.knn[e].top.begin(),
-                                                                  workloads.knn[e].top.end())});
-    return result;
 }
 
 } // namespace teacher

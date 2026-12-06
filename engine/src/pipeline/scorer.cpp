@@ -19,30 +19,12 @@ void print_scores(const evaluator::Scoretable &scores) {
     std::cout << "  join F1: " << scores.join.f1 << ", precision: " << scores.join.precision
               << ", recall: " << scores.join.recall << ", micro F1: " << scores.join.micro_f1
               << '\n';
-    if (scores.join.mode != query::JoinMode::Self && scores.self_join.query_count != 0)
-        std::cout << "  self join F1: " << scores.self_join.f1
-                  << ", precision: " << scores.self_join.precision
-                  << ", recall: " << scores.self_join.recall << '\n';
-    if (scores.self_knn.query_count != 0)
-        std::cout << "  self knn recall@k: " << scores.self_knn.recall_at_k << " ("
-                  << scores.self_knn.query_count << " database queries)\n";
-    if (!std::isnan(scores.clustering.score) || scores.clustering.reference_clusters != 0)
-        std::cout << "  route clustering: " << scores.clustering.score << " ("
-                  << scores.clustering.predicted_clusters << " clusters, "
-                  << scores.clustering.predicted_covered << " trajectories)\n";
 }
 
 void print_normalized(const evaluator::NormalizedScores &scores) {
     std::cout << "  normalized: knn=" << scores.knn << ", range=" << scores.range
-              << ", where-at=" << scores.where_at << ", join=" << scores.join;
-    if (!std::isnan(scores.clustering))
-        std::cout << ", clustering=" << scores.clustering;
-    if (!std::isnan(scores.self_join))
-        std::cout << ", self join=" << scores.self_join;
-    std::cout << ", combined J4=" << scores.combined;
-    if (!std::isnan(scores.combined_self))
-        std::cout << ", self knn=" << scores.self_knn << ", J4-self=" << scores.combined_self;
-    std::cout << '\n';
+              << ", where-at=" << scores.where_at << ", join=" << scores.join
+              << ", combined J4=" << scores.combined << '\n';
 }
 
 } // namespace
@@ -76,7 +58,7 @@ void Scorer::score(std::string_view label, std::string_view name,
     print_normalized(evaluator::normalize_scores(evaluation.scores, m_floor));
     if (m_config.export_results) {
         io::export_trajectories(m_config.export_dir, name, compressed);
-        io::export_results(m_config.export_dir, name, evaluation, m_config.clustering.enabled);
+        io::export_results(m_config.export_dir, name, evaluation);
     }
 }
 

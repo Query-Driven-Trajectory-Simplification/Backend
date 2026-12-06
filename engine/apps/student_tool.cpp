@@ -429,7 +429,6 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         unseen_joins.push_back(query::generate_join_queries(db, pool,
                                                             {.query_count = config.join.query_count,
                                                              .eps_m = eps,
-                                                             .mode = query::JoinMode::HeldOut,
                                                              .frechet = config.join.frechet},
                                                             seed));
         unseen_floors.push_back(evaluator::evaluate_join(floor_db, unseen_joins.back()).f1);
@@ -609,8 +608,6 @@ int main(int argc, char **argv) try {
     auto config = pipeline::load_config(args.config_path);
     const std::uint64_t seed = args.seed_override.value_or(config.seed);
     config.seed = seed;
-    config.self_join = false;
-    config.clustering.enabled = false;
 
     const auto split_data = load_split(config, args, seed);
     std::cerr << std::format(

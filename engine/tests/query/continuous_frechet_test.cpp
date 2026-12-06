@@ -11,11 +11,9 @@
 #include "backend/engine/core/projection.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/evaluator/join.hpp"
-#include "backend/engine/evaluator/route_clustering.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
-#include "backend/engine/query/route_clustering.hpp"
 
 namespace {
 
@@ -175,37 +173,24 @@ TEST(ContinuousFrechet, KnnMatchesBruteForceOnDenseTrajectories) {
     }
 }
 
-TEST(ContinuousFrechet, SelfJoinMatchesBruteForceAndScoresOriginalPerfectly) {
+TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
     std::mt19937_64 rng(21);
     const auto db = make_db(random_lines(rng, 60, 8));
+    const auto pool = make_db(random_lines(rng, 20, 8));
     const double eps = 150.0;
-    const auto workload = query::generate_self_join(db, eps, query::FrechetVariant::Continuous);
+    const auto workload = query::generate_join_queries(
+        db, pool, {.query_count = 0, .eps_m = eps, .frechet = query::FrechetVariant::Continuous});
     std::size_t expected = 0, got = 0;
-    for (std::size_t i = 0; i < db.size(); ++i) {
+    for (std::size_t i = 0; i < pool.size(); ++i) {
         got += workload.entries[i].reference.size();
-        for (std::size_t j = i + 1; j < db.size(); ++j)
-            expected += query::continuous_frechet_within(db.trajectory(i), db.trajectory(j), eps);
+        for (std::size_t j = 0; j < db.size(); ++j)
+            expected +=
+                query::continuous_frechet_within(pool.trajectory(i), db.trajectory(j), eps);
     }
     EXPECT_EQ(got, expected);
     const auto scores = evaluator::evaluate_join(db, workload);
     if (expected > 0)
         EXPECT_DOUBLE_EQ(scores.f1, 1.0);
-}
-
-TEST(ContinuousFrechet, ClusteringReusesOnlyASelfJoinOfTheSameVariant) {
-    // Three copies of a line and a fourth line that matches them only under continuous distance
-    const Line line{{0, 0}, {1000, 0}};
-    const Line subdivided{{0, 0}, {500, 0}, {1000, 0}};
-    const auto db = make_db({line, line, line, subdivided});
-    const auto discrete_join = query::generate_self_join(db, 100.0);
-    const query::RouteClusteringConfig config{.enabled = true,
-                                              .eps_m = 100.0,
-                                              .min_size = 4,
-                                              .frechet = query::FrechetVariant::Continuous};
-    const auto workload = query::generate_route_clustering(db, config, &discrete_join);
-    ASSERT_EQ(workload.reference.members.size(), 1u);
-    EXPECT_EQ(workload.reference.members[0].size(), 4u);
-    EXPECT_DOUBLE_EQ(evaluator::evaluate_route_clustering(db, workload).score, 1.0);
 }
 
 TEST(ContinuousFrechet, KnnFindsAnExactMatchFarFromTheOrigin) {

@@ -37,21 +37,6 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
                         std::vector<std::pair<std::size_t, std::size_t>> *matched_pairs) {
     if (matched_pairs)
         matched_pairs->clear();
-    const bool self = workload.mode == query::JoinMode::Self;
-    if (self) {
-        if (compressed.size() != workload.queries.size() ||
-            workload.entries.size() != compressed.size())
-            throw std::invalid_argument("self join: database size does not match reference");
-        for (std::size_t i = 0; i < compressed.size(); ++i) {
-            const auto a = compressed.trajectory(i);
-            const auto b = workload.queries.trajectory(i);
-            if (a.size() == 0 || b.size() == 0 || a.trajectory_id != b.trajectory_id ||
-                a.x.front() != b.x.front() || a.y.front() != b.y.front() ||
-                a.x.back() != b.x.back() || a.y.back() != b.y.back())
-                throw std::invalid_argument(
-                    "self join: IDs/order or endpoints do not match reference");
-        }
-    }
     const std::size_t n = workload.entries.size();
     const double nan = std::numeric_limits<double>::quiet_NaN();
 
@@ -59,8 +44,7 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
     std::vector<std::vector<std::size_t>> matched(n);
     core::parallel_for(n, [&](std::size_t i) {
         const auto &entry = workload.entries[i];
-        const auto query = self ? compressed.trajectory(entry.query_index)
-                                : workload.queries.trajectory(entry.query_index);
+        const auto query = workload.queries.trajectory(entry.query_index);
         for (const auto j : entry.candidates) {
             if (query::frechet_within(query, compressed.trajectory(j), workload.eps_m,
                                       workload.frechet))
@@ -68,38 +52,27 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
         }
     });
 
-    // In Self mode every trajectory is a query, and each pair counts for both of its trajectories
-    const std::size_t queries = self ? compressed.size() : n;
-    std::vector<Counts> counts(queries);
-    std::vector<std::size_t> truth(queries, 0);
-    JoinScores result{.eps_m = workload.eps_m, .query_count = queries, .mode = workload.mode};
+    std::vector<Counts> counts(n);
+    std::vector<std::size_t> truth(n, 0);
+    JoinScores result{.eps_m = workload.eps_m, .query_count = n};
     for (std::size_t i = 0; i < n; ++i) {
         const auto &entry = workload.entries[i];
-        const auto q = self ? entry.query_index : i;
         for (const auto j : matched[i]) {
             if (matched_pairs)
                 matched_pairs->emplace_back(entry.query_index, j);
             const bool hit = std::ranges::binary_search(entry.reference, j);
-            ++counts[q].found;
-            counts[q].hits += hit;
-            if (self) {
-                ++counts[j].found;
-                counts[j].hits += hit;
-            }
+            ++counts[i].found;
+            counts[i].hits += hit;
             result.true_positive_pairs += hit;
         }
-        truth[q] += entry.reference.size();
-        if (self) {
-            for (const auto j : entry.reference)
-                ++truth[j];
-        }
+        truth[i] += entry.reference.size();
         result.candidate_pairs += entry.candidates.size();
         result.reference_pairs += entry.reference.size();
         result.predicted_pairs += matched[i].size();
     }
 
-    std::vector<double> f1(queries, nan), precision(queries, nan), recall(queries, nan);
-    for (std::size_t q = 0; q < queries; ++q) {
+    std::vector<double> f1(n, nan), precision(n, nan), recall(n, nan);
+    for (std::size_t q = 0; q < n; ++q) {
         const auto hits = static_cast<double>(counts[q].hits);
         const auto found = static_cast<double>(counts[q].found);
         const auto expected = static_cast<double>(truth[q]);
@@ -125,8 +98,7 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
     evaluation.pairs.reserve(result.predicted_pairs);
     for (std::size_t i = 0; i < n; ++i) {
         const auto &entry = workload.entries[i];
-        const auto first = self ? compressed.trajectory(entry.query_index).trajectory_id
-                                : workload.queries.trajectory(entry.query_index).trajectory_id;
+        const auto first = workload.queries.trajectory(entry.query_index).trajectory_id;
         for (const auto j : matched[i])
             evaluation.pairs.push_back({first, compressed.trajectory(j).trajectory_id});
     }

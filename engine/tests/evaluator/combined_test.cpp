@@ -68,21 +68,6 @@ TEST(NormalizeScores, AveragesTheJoinOverItsThresholds) {
     EXPECT_THROW(evaluator::normalize_scores(scores, floor), std::invalid_argument);
 }
 
-TEST(NormalizeScores, AveragesClusteringOverItsThresholdsOutsideTheCombinedScore) {
-    auto floor = all_scores(0.0);
-    auto scores = all_scores(0.0);
-    floor.clustering.score = 0.0;
-    scores.clustering.score = 1.0;
-    floor.clustering_grid.resize(1);
-    scores.clustering_grid.resize(1);
-    floor.clustering_grid[0].score = 0.5;
-    scores.clustering_grid[0].score = 0.5;
-    const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_DOUBLE_EQ(normalized.clustering_score, 1.0);
-    EXPECT_DOUBLE_EQ(normalized.clustering, 0.5);
-    EXPECT_DOUBLE_EQ(normalized.combined, 0.0); // clustering stays out of J4
-}
-
 TEST(NormalizeScores, WeighsQueryTypesEquallyNotScores) {
     const auto floor = all_scores(0.0);
     auto scores = all_scores(0.0);
@@ -135,19 +120,6 @@ TEST(NormalizeScores, DiagnosticsNeverChangePrimaryScores) {
     EXPECT_TRUE(std::isnan(evaluator::normalize_scores(scores, floor).combined));
 }
 
-TEST(NormalizeScores, SelfJoinIsNormalisedButStaysOutOfCombined) {
-    auto floor = all_scores(0.0);
-    auto scores = all_scores(0.5);
-    floor.self_join.f1 = 0.2;
-    scores.self_join.f1 = 0.6;
-    const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_DOUBLE_EQ(normalized.self_join, 0.5);
-    EXPECT_DOUBLE_EQ(normalized.join, 0.5);
-    scores.self_join.f1 = 1.0;
-    EXPECT_DOUBLE_EQ(evaluator::normalize_scores(scores, floor).combined, normalized.combined);
-    EXPECT_TRUE(std::isnan(evaluator::normalize_scores(all_scores(0.5), floor).self_join));
-}
-
 TEST(NormalizeScores, WhereAtUsesAverageHitAndItsOwnEndpointFloor) {
     auto floor = all_scores(0.0);
     auto scores = all_scores(0.0);
@@ -159,21 +131,4 @@ TEST(NormalizeScores, WhereAtUsesAverageHitAndItsOwnEndpointFloor) {
     EXPECT_DOUBLE_EQ(normalized.where_at, 1.0);
     EXPECT_DOUBLE_EQ(normalized.where_at_within_radius, 0.5);
     EXPECT_DOUBLE_EQ(normalized.combined, 0.25);
-}
-
-TEST(NormalizeScores, SelfCombinedNeedsAllFourInternalScores) {
-    auto scores = all_scores(0.6);
-    auto floor = all_scores(0.2);
-    EXPECT_TRUE(std::isnan(evaluator::normalize_scores(scores, floor).combined_self));
-    scores.self_knn.recall_at_k = 0.6;
-    floor.self_knn.recall_at_k = 0.2;
-    scores.self_join.f1 = 1.0;
-    floor.self_join.f1 = 0.2;
-    scores.self_join_grid = {{.f1 = 0.2}};
-    floor.self_join_grid = {{.f1 = 0.2}};
-    const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_DOUBLE_EQ(normalized.self_knn, 0.5);
-    EXPECT_DOUBLE_EQ(normalized.self_join_mean, 0.5); // 1 at the main threshold, 0 on the grid
-    EXPECT_DOUBLE_EQ(normalized.combined_self, 0.5);
-    EXPECT_DOUBLE_EQ(normalized.combined, 0.5);
 }

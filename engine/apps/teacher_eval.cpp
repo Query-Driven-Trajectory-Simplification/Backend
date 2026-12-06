@@ -1,8 +1,6 @@
 // Runs the teacher and baselines on several seeds and scores every arm on the held-out test
 // workloads, built only after every arm is done. Settings come from the --config JSON; flags
-// override parts of it. The database self join is the teacher's training data, so it is reported
-// but kept out of J4 when join.mode is HeldOut. Writes CSVs to --out; summarise with
-// teacher_stats.py.
+// override parts of it. Writes CSVs to --out; summarise with teacher_stats.py.
 #include "backend/engine/allocation/budget_allocator.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/simplification.hpp"
@@ -17,7 +15,6 @@
 #include "backend/engine/query/frechet_helper.hpp"
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
-#include "backend/engine/query/route_clustering.hpp"
 #include "backend/engine/selection/bottom_up.hpp"
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/selector.hpp"
@@ -156,12 +153,7 @@ pipeline::Config effective_config(const Args &args) {
         config.teacher.term_weights.fill(0.0);
         std::ranges::copy(*args.term_weights, config.teacher.term_weights.begin());
     }
-    config.self_join = true;
     return config;
-}
-
-const char *mode_name(query::JoinMode mode) {
-    return mode == query::JoinMode::Self ? "Self" : "HeldOut";
 }
 
 // Interior points shared in proportion to w, capped at each trajectory's interior, the rest by
@@ -419,8 +411,6 @@ void diagnose(std::ofstream &out, std::ofstream &knn_out, std::uint64_t seed, co
         if (&workload != test.join)
             joins.push_back(&workload);
     for (const auto *workload : joins) {
-        if (workload->mode != query::JoinMode::HeldOut)
-            continue;
         std::vector<std::pair<std::size_t, std::size_t>> matched;
         evaluator::evaluate_join(compressed, *workload, &matched);
         std::ranges::sort(matched);
@@ -483,11 +473,10 @@ std::uint64_t kept_hash(const KeptPointsPerTrajectory &kept) {
     return hash;
 }
 
-// Whether the teacher trained on the join at eps_m in mode: one of its held-out thresholds
-bool trained_on(const pipeline::Config &config, double eps_m, query::JoinMode mode) {
+// Whether the teacher trained on the join at eps_m
+bool trained_on(const pipeline::Config &config, double eps_m) {
     const auto extra = pipeline::teacher_extra_join_eps_m(config);
-    return mode == query::JoinMode::HeldOut &&
-           (eps_m == config.join.eps_m || std::ranges::find(extra, eps_m) != extra.end());
+    return eps_m == config.join.eps_m || std::ranges::find(extra, eps_m) != extra.end();
 }
 
 std::ofstream open_csv(const std::filesystem::path &file, const std::string &header) {
@@ -670,22 +659,18 @@ int main(int argc, char **argv) try {
 
     auto results = open_csv(
         args.out / "results.csv",
-        "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,clustering,"
+        "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,"
         "where_at_within_radius,join_micro_f1,knn_tau,norm_knn,norm_range,norm_where_at,norm_join,"
-        "norm_clustering,J4,J_T,predicted_clusters,"
-        "eval_s,join_mode,self_join_f1,norm_self_join,norm_join_main,"
-        "norm_clustering_main,self_knn_recall,norm_self_knn,norm_self_join_mean,J4_self,J_T4");
-    auto floors =
-        open_csv(args.out / "floors.csv",
-                 "seed,knn_recall,range_f1,where_at_avg_hit,join_f1,clustering,self_join_f1,"
-                 "self_knn_recall");
+        "J4,J_T,eval_s,norm_join_main,J_T4");
+    auto floors = open_csv(args.out / "floors.csv",
+                           "seed,knn_recall,range_f1,where_at_avg_hit,join_f1");
     auto thresholds =
         open_csv(args.out / "thresholds.csv",
-                 "seed,share,arm,join,eps_m,join_f1,norm_join,recall,teacher_threshold");
+                 "seed,share,arm,eps_m,join_f1,norm_join,recall,teacher_threshold");
     auto terms = open_csv(
         args.out / "terms.csv",
         "seed,share,arm,teacher_knn,teacher_range,teacher_where_at,teacher_join,"
-        "norm_knn,norm_range,norm_where_at,norm_join,norm_self_join,teacher_shape,teacher_margin");
+        "norm_knn,norm_range,norm_where_at,norm_join,teacher_shape,teacher_margin");
     auto budgets = open_csv(args.out / "budgets.csv", "seed,share,arm,points,budget");
     auto timings = open_csv(args.out / "timings.csv", "seed,step,seconds");
     auto hashes = open_csv(args.out / "kept_hashes.csv", "seed,share,arm,hash");
@@ -776,7 +761,6 @@ int main(int argc, char **argv) try {
         const auto floor_db = core::materialize(db, core::endpoints_only(db));
         double db_knn_floor = kNan;
         teacher::Objective::Terms teacher_floors{};
-        std::optional<query::KnnWorkload> self_knn;
         {
             const auto &objective = model->objective();
             teacher_floors = objective.floors();
@@ -789,7 +773,6 @@ int main(int argc, char **argv) try {
                 if (args.knn_check)
                     arm.db_knn = objective.knn_recall(core::materialize(db, arm.kept));
             }
-            self_knn = teacher::self_knn_workload(objective.workloads(), config.knn.p);
         }
         model.reset();
         release_free_memory();
@@ -797,16 +780,14 @@ int main(int argc, char **argv) try {
         // Held-out data from here on
         start = std::chrono::steady_clock::now();
         const auto pool = core::subset(source, parts.queries);
-        const pipeline::TestWorkloads test_workloads(db, pool, config, std::move(self_knn));
-        // Both joins at other thresholds: does the join gain hold beyond the ones trained on?
+        const pipeline::TestWorkloads test_workloads(db, pool, config);
+        // Held-out joins at other thresholds: does the join gain hold beyond the ones trained on?
         std::vector<query::JoinWorkload> other_joins;
         for (const double eps : args.eval_eps) {
-            other_joins.push_back(query::generate_self_join(db, eps, config.join.frechet));
             other_joins.push_back(
                 query::generate_join_queries(db, pool,
                                              {.query_count = config.join.query_count,
                                               .eps_m = eps,
-                                              .mode = query::JoinMode::HeldOut,
                                               .frechet = config.join.frechet},
                                              seed));
         }
@@ -815,27 +796,11 @@ int main(int argc, char **argv) try {
         const auto test = test_workloads.view();
         const auto &scoring = config.where_at_scoring;
         const auto floor = evaluator::Evaluator(db, floor_db, test, scoring).evaluate().scores;
-        floors << std::format("{},{},{},{},{},{},{},{}\n", seed, floor.knn.recall_at_k,
-                              floor.range_f1, floor.where_at.average_hit, floor.join.f1,
-                              floor.clustering.score, floor.self_join.f1,
-                              floor.self_knn.recall_at_k);
+        floors << std::format("{},{},{},{},{}\n", seed, floor.knn.recall_at_k, floor.range_f1,
+                              floor.where_at.average_hit, floor.join.f1);
         std::vector<double> other_floor;
         for (const auto &workload : other_joins)
             other_floor.push_back(evaluator::evaluate_join(floor_db, workload).f1);
-        // Route clustering at each threshold, built on the self join there
-        std::vector<query::RouteClusteringWorkload> other_clusters;
-        std::vector<double> cluster_floor;
-        if (config.clustering.enabled)
-            for (const auto &workload : other_joins)
-                if (workload.mode == query::JoinMode::Self) {
-                    auto clustering = config.clustering;
-                    clustering.eps_m = workload.eps_m;
-                    other_clusters.push_back(
-                        query::generate_route_clustering(db, clustering, &workload));
-                    cluster_floor.push_back(
-                        evaluator::evaluate_route_clustering(floor_db, other_clusters.back())
-                            .score);
-                }
 
         std::optional<RangeRobustnessSuites> rr_suites;
         if (args.range_robustness)
@@ -858,43 +823,28 @@ int main(int argc, char **argv) try {
                  norm(teacher::Objective::WhereAt) + norm(teacher::Objective::Join)) /
                 4.0;
             results << std::format(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},"
-                "{},{},{},{},{},{},{},{},{},{}\n",
-                seed, arm.share, arm.name, allocation::total_budget(db, arm.share),
-                scores.knn.recall_at_k, scores.range_f1, scores.where_at.average_hit,
-                scores.join.f1, scores.clustering.score, scores.where_at.within_radius,
-                scores.join.micro_f1, scores.knn.kendalls_tau_topk, normalized.knn,
-                normalized.range, normalized.where_at, normalized.join, normalized.clustering,
-                normalized.combined, arm.j_t, scores.clustering.predicted_clusters,
-                core::seconds_since(start), mode_name(config.join.mode), scores.self_join.f1,
-                normalized.self_join, normalized.join_f1, normalized.clustering_score,
-                scores.self_knn.recall_at_k, normalized.self_knn, normalized.self_join_mean,
-                normalized.combined_self, j_t4);
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed, arm.share,
+                arm.name, allocation::total_budget(db, arm.share), scores.knn.recall_at_k,
+                scores.range_f1, scores.where_at.average_hit, scores.join.f1,
+                scores.where_at.within_radius, scores.join.micro_f1, scores.knn.kendalls_tau_topk,
+                normalized.knn, normalized.range, normalized.where_at, normalized.join,
+                normalized.combined, arm.j_t, core::seconds_since(start), normalized.join_f1, j_t4);
 
             for (std::size_t k = 0; k < other_joins.size(); ++k) {
                 const auto &workload = other_joins[k];
                 const auto join_scores = evaluator::evaluate_join(compressed, workload);
-                const bool teacher_threshold = trained_on(config, workload.eps_m, workload.mode);
-                thresholds << std::format("{},{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
-                                          mode_name(workload.mode), workload.eps_m, join_scores.f1,
+                const bool teacher_threshold = trained_on(config, workload.eps_m);
+                thresholds << std::format("{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
+                                          workload.eps_m, join_scores.f1,
                                           (join_scores.f1 - other_floor[k]) /
                                               (1.0 - other_floor[k]),
                                           join_scores.recall, teacher_threshold ? 1 : 0);
             }
-            for (std::size_t k = 0; k < other_clusters.size(); ++k) {
-                const auto &workload = other_clusters[k];
-                const double score =
-                    evaluator::evaluate_route_clustering(compressed, workload).score;
-                // Built on the self join, which the teacher never trains on
-                thresholds << std::format("{},{},{},Clustering,{},{},{},,0\n", seed, arm.share,
-                                          arm.name, workload.eps_m, score,
-                                          (score - cluster_floor[k]) / (1.0 - cluster_floor[k]));
-            }
-            terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
+            terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
                                  arm.name, norm(teacher::Objective::Knn),
                                  norm(teacher::Objective::Range), norm(teacher::Objective::WhereAt),
                                  norm(teacher::Objective::Join), normalized.knn, normalized.range,
-                                 normalized.where_at, normalized.join, normalized.self_join,
+                                 normalized.where_at, normalized.join,
                                  norm(teacher::Objective::Shape), norm(teacher::Objective::Margin));
             if (args.knn_check) {
                 knn_check << std::format("{},{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,

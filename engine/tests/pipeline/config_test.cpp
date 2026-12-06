@@ -205,23 +205,6 @@ TEST(Config, ExportDirectoryDoesNotEnableExport) {
                  std::invalid_argument);
 }
 
-TEST(Config, SelfJoinModeIsExplicitAndDefaultsToHeldOut) {
-    EXPECT_EQ(pipeline::Config{}.join.mode, query::JoinMode::HeldOut);
-    const auto config = pipeline::load_config(write_config("self_join.json", R"({
-        "data_path": "data.parquet", "join": {"mode": "Self", "eps_m": 500}
-    })"));
-    EXPECT_EQ(config.join.mode, query::JoinMode::Self);
-    EXPECT_FALSE(config.self_join);
-    EXPECT_TRUE(pipeline::load_config(write_config("self_join_diagnostic.json", R"({
-        "data_path": "data.parquet", "join": {"mode": "HeldOut", "self_join": true}
-    })"))
-                    .self_join);
-    EXPECT_THROW(pipeline::load_config(write_config("bad_join_mode.json", R"({
-        "data_path": "data.parquet", "join": {"mode": "typo"}
-    })")),
-                 std::invalid_argument);
-}
-
 TEST(Config, ReadsAllocationAlphas) {
     const auto config = pipeline::load_config(write_config(
         "alphas.json", R"({"data_path": "d", "allocation_alphas": [1.0, 0.25, 0.0]})"));
@@ -234,42 +217,15 @@ TEST(Config, RejectsEmptyAllocationAlphas) {
                  std::invalid_argument);
 }
 
-TEST(Config, ReadsClusteringKeys) {
-    const auto config = pipeline::load_config(write_config("clustering.json", R"({
-        "data_path": "d", "clustering": {"enabled": true, "eps_m": 250.0, "min_size": 4}
-    })"));
-    EXPECT_TRUE(config.clustering.enabled);
-    EXPECT_DOUBLE_EQ(config.clustering.eps_m, 250.0);
-    EXPECT_EQ(config.clustering.min_size, 4u);
-}
-
-TEST(Config, RejectsInvalidClustering) {
-    EXPECT_THROW(
-        pipeline::load_config(write_config("clustering_small.json",
-                                           R"({"data_path": "d", "clustering": {"min_size": 1}})")),
-        std::invalid_argument);
-    EXPECT_THROW(pipeline::load_config(write_config(
-                     "clustering_key.json", R"({"data_path": "d", "clustering": {"minsize": 5}})")),
-                 std::invalid_argument);
-    for (const char *value : {"-1", "2.5", "\"5\""})
-        EXPECT_THROW(
-            pipeline::load_config(write_config(
-                "clustering_bad.json",
-                std::string(R"({"data_path": "d", "clustering": {"min_size": )") + value + "}}")),
-            std::invalid_argument);
-}
-
 TEST(Config, FrechetVariantAppliesToEveryFrechetQuery) {
     const auto config = pipeline::load_config(
         write_config("frechet.json", R"({"data_path": "d", "frechet": "Discrete"})"));
     EXPECT_EQ(config.knn.frechet, query::FrechetVariant::Discrete);
     EXPECT_EQ(config.join.frechet, query::FrechetVariant::Discrete);
-    EXPECT_EQ(config.clustering.frechet, query::FrechetVariant::Discrete);
     const auto defaults =
         pipeline::load_config(write_config("frechet_default.json", R"({"data_path": "d"})"));
     EXPECT_EQ(defaults.knn.frechet, query::FrechetVariant::Continuous);
     EXPECT_EQ(defaults.join.frechet, query::FrechetVariant::Continuous);
-    EXPECT_EQ(defaults.clustering.frechet, query::FrechetVariant::Continuous);
     EXPECT_THROW(pipeline::load_config(
                      write_config("frechet_bad.json", R"({"data_path": "d", "frechet": "Weak"})")),
                  std::invalid_argument);

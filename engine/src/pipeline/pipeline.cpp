@@ -69,15 +69,10 @@ void run(const Config &config) {
     print_size("query pool", queries);
 
     const auto teacher = make_teacher(database, config);
-    // The self-kNN reference comes from the teacher's cache; without the teacher J4-self is NaN
-    std::optional<query::KnnWorkload> self_knn;
-    if (teacher && config.self_join)
-        self_knn = teacher::self_knn_workload(teacher->objective().workloads(), config.knn.p);
-    const TestWorkloads workloads(database, queries, config, std::move(self_knn));
+    const TestWorkloads workloads(database, queries, config);
     if (config.export_results) {
         io::export_workloads(config.export_dir, database, workloads.range.queries, workloads.knn,
-                             workloads.join,
-                             workloads.clustering ? &*workloads.clustering : nullptr);
+                             workloads.join);
         std::cout << "workloads written to " << config.export_dir.string() << '\n';
     }
 
