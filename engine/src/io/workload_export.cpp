@@ -423,6 +423,25 @@ void export_student_choices(const std::filesystem::path &dir, std::string_view n
         dir / std::format("student_trajectories_{}.parquet", name));
 }
 
+void export_scores(const std::filesystem::path &dir, std::string_view name,
+                   std::span<const ScoreRow> rows) {
+    arrow::StringBuilder metrics;
+    arrow::DoubleBuilder values, floors, normalized;
+    for (const auto &row : rows) {
+        check_arrow(metrics.Append(row.metric));
+        check_arrow(values.Append(row.value));
+        check_arrow(floors.Append(row.floor));
+        check_arrow(normalized.Append(row.normalized));
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("metric", arrow::utf8()), arrow::field("value", arrow::float64()),
+         arrow::field("floor", arrow::float64()), arrow::field("normalized", arrow::float64())});
+    replace_parquet(arrow::Table::Make(schema, {unwrap(metrics.Finish()), unwrap(values.Finish()),
+                                                unwrap(floors.Finish()),
+                                                unwrap(normalized.Finish())}),
+                    dir / std::format("scores_{}.parquet", name));
+}
+
 void export_timing(const std::filesystem::path &dir, std::string_view name,
                    std::span<const TimingStep> steps) {
     arrow::StringBuilder stages;

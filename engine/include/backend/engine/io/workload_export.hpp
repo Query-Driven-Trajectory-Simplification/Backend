@@ -38,6 +38,16 @@ void export_student_choices(const std::filesystem::path &dir, std::string_view n
                             std::span<const std::size_t> budgets,
                             std::span<const student::SelectorWeights> weights);
 
+struct ScoreRow {
+    std::string metric;
+    double value;
+    double floor;
+    double normalized;
+};
+
+void export_scores(const std::filesystem::path &dir, std::string_view name,
+                   std::span<const ScoreRow> rows);
+
 struct TimingStep {
     std::string stage;
     double seconds;

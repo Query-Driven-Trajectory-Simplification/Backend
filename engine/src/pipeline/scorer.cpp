@@ -2,8 +2,10 @@
 #include "backend/engine/evaluator/combined.hpp"
 #include "backend/engine/io/workload_export.hpp"
 
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace pipeline {
 
@@ -73,10 +75,26 @@ void Scorer::score(std::string_view label, std::string_view name,
         evaluator::Evaluator(m_database, compressed, m_workloads, m_config.where_at_scoring)
             .evaluate();
     print_scores(evaluation.scores);
-    print_normalized(evaluator::normalize_scores(evaluation.scores, m_floor));
+    const auto normalized = evaluator::normalize_scores(evaluation.scores, m_floor);
+    print_normalized(normalized);
     if (m_config.export_results) {
         io::export_trajectories(m_config.export_dir, name, compressed);
         io::export_results(m_config.export_dir, name, evaluation, m_config.clustering.enabled);
+        const auto &raw = evaluation.scores;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const std::array<io::ScoreRow, 8> rows{{
+            {"knn", raw.knn.recall_at_k, m_floor.knn.recall_at_k, normalized.knn},
+            {"range", raw.range_f1, m_floor.range_f1, normalized.range},
+            {"where_at", raw.where_at.average_hit, m_floor.where_at.average_hit,
+             normalized.where_at},
+            {"join", raw.join.f1, m_floor.join.f1, normalized.join_f1},
+            {"join_grid", nan, nan, normalized.join},
+            {"J4", nan, nan, normalized.combined},
+            {"self_knn", raw.self_knn.recall_at_k, m_floor.self_knn.recall_at_k,
+             normalized.self_knn},
+            {"self_join_grid", nan, nan, normalized.self_join_mean},
+        }};
+        io::export_scores(m_config.export_dir, name, rows);
     }
 }
 
