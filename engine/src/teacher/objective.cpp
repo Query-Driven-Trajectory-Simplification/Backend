@@ -542,8 +542,8 @@ bool Objective::held_out_match(std::size_t i, const JoinLink &link,
                                const core::TrajectoryView &candidate, double &own_error) const {
     if (own_error < 0)
         own_error = deviation(i, candidate);
-    if (const auto known = certify(m_pair_lower[link.pair], m_pair_upper[link.pair], own_error,
-                                   m_eps[link.term]))
+    if (const auto known =
+            certify(m_pair_lower[link.pair], m_pair_upper[link.pair], own_error, m_eps[link.term]))
         return *known;
     return original_within(link.other, candidate, m_eps[link.term]);
 }

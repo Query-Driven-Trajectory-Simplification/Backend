@@ -971,31 +971,28 @@ TEST_F(TeacherTest, BoundedKnnProposalsMatchFullDistances) {
         teacher::KeptPointsPerTrajectory state =
             start_full ? every_point(db) : teacher::KeptPointsPerTrajectory(db.size());
         if (!start_full)
-                for (std::size_t i = 0; i < db.size(); ++i)
-                    state[i] = random_kept(i);
-            const teacher::KnnState knn(objective, state, db.size());
-            std::size_t changed = 0;
             for (std::size_t i = 0; i < db.size(); ++i)
-                for (int trial = 0; trial < 8; ++trial) {
-                    const teacher::PreparedTrajectory candidate(db.trajectory(i), random_kept(i));
-                    const double full = knn.propose(i, knn.distances(i, candidate.view()));
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view()), full) << i;
-                    // With the deviation bounds of the current version and the candidate as reach
-                    const teacher::PreparedTrajectory current(db.trajectory(i), state[i]);
-                    const double reach = objective.deviation(i, current.view()) +
-                                         objective.deviation(i, candidate.view());
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach), full) << i;
-                    // With beat pruning: exact at or below full, strictly below beat when full <
-                    // beat
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach, full), full)
-                        << i;
-                    EXPECT_LT(knn.propose_bounded(i, candidate.view(), reach, full + 1e-6),
-                              full + 1e-6)
-                        << i;
-                    changed += full != 0.0;
-                }
-            EXPECT_GT(changed, 0u);
-        }
+                state[i] = random_kept(i);
+        const teacher::KnnState knn(objective, state, db.size());
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < db.size(); ++i)
+            for (int trial = 0; trial < 8; ++trial) {
+                const teacher::PreparedTrajectory candidate(db.trajectory(i), random_kept(i));
+                const double full = knn.propose(i, knn.distances(i, candidate.view()));
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view()), full) << i;
+                // With the deviation bounds of the current version and the candidate as reach
+                const teacher::PreparedTrajectory current(db.trajectory(i), state[i]);
+                const double reach = objective.deviation(i, current.view()) +
+                                     objective.deviation(i, candidate.view());
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach), full) << i;
+                // With beat pruning: exact at or below full, strictly below beat when full <
+                // beat
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach, full), full) << i;
+                EXPECT_LT(knn.propose_bounded(i, candidate.view(), reach, full + 1e-6), full + 1e-6)
+                    << i;
+                changed += full != 0.0;
+            }
+        EXPECT_GT(changed, 0u);
     }
 }
 
