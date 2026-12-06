@@ -11,6 +11,9 @@ namespace {
 
 // Smallest gain worth keeping a point for; below it greedy stops and fill takes over
 constexpr double kMinGain = 1e-15;
+constexpr std::size_t kMaxFullScanSpan = 512;
+constexpr std::size_t kMaxFullScanProbes = 16;
+constexpr std::size_t kTargetCoarseSamples = 256;
 
 } // namespace
 
@@ -540,7 +543,7 @@ struct Greedy::LocalContext {
         return j;
     }
 
-    double eval_rng(std::size_t j) const {
+    double range_gain_at(std::size_t j) const {
         double gain = 0.0;
         for (auto e = g.m_offsets[j]; e < g.m_offsets[j + 1]; ++e)
             if (box_hits[g.m_point_boxes[e]] == 0)
@@ -604,75 +607,80 @@ struct Greedy::LocalContext {
     }
 
     struct IntervalScan {
-        double top_joint = kMinGain, top_wa = kMinGain, top_rng = kMinGain;
-        std::size_t q_joint = 0, q_wa = 0, q_rng = 0;
+        double best_joint_gain = kMinGain, best_where_at_gain = kMinGain,
+               best_range_gain = kMinGain;
+        std::size_t best_joint_idx = 0, best_where_at_idx = 0, best_range_idx = 0;
     };
 
-    // Scans j in (a, c) for best Range, Where-At, and Range+WA gains over base_wa, using exact
-    // evaluation on short intervals and stride-256 coarse-to-fine refinement on long ones
-    IntervalScan scan_interval(std::size_t a, std::size_t c, double base_wa,
-                               double min_joint = kMinGain,
-                               std::size_t init_joint = std::size_t(-1)) const {
-        if (init_joint == std::size_t(-1))
-            init_joint = n;
-        const auto &t = g.m_trajectory;
-        const auto [lo, hi] = probes_between(a, c);
-        auto eval_wa_gain = [&](std::size_t j) {
-            if (g.m_probe_weight <= 0.0 || lo == hi)
+    // Range gain is evaluated at every point. For long intervals with many probes,
+    // sample where-at gain first, then scan around the best sample.
+    IntervalScan scan_interval(std::size_t start_idx, std::size_t end_idx,
+                               double base_where_at_score, double min_joint_gain = kMinGain,
+                               std::size_t initial_joint_idx = std::size_t(-1)) const {
+        if (initial_joint_idx == std::size_t(-1))
+            initial_joint_idx = n;
+        const auto &trajectory = g.m_trajectory;
+        const auto [first_probe, past_last_probe] = probes_between(start_idx, end_idx);
+        auto score_where_at_gain = [&](std::size_t point_idx) {
+            if (g.m_probe_weight <= 0.0 || first_probe == past_last_probe)
                 return 0.0;
-            const double tj = static_cast<double>(t.t[j]);
-            double s = 0.0;
-            for (std::size_t p = lo; p < hi; ++p)
-                s += g.m_probe_t[p] < tj ? score_on(p, a, j) : score_on(p, j, c);
-            return s * g.m_probe_weight - base_wa;
+            const double point_time = static_cast<double>(trajectory.t[point_idx]);
+            double probe_score = 0.0;
+            for (std::size_t probe_idx = first_probe; probe_idx < past_last_probe; ++probe_idx)
+                probe_score += g.m_probe_t[probe_idx] < point_time
+                                   ? score_on(probe_idx, start_idx, point_idx)
+                                   : score_on(probe_idx, point_idx, end_idx);
+            return probe_score * g.m_probe_weight - base_where_at_score;
         };
-        IntervalScan res{min_joint, kMinGain, kMinGain, init_joint, n, n};
-        auto consider = [&](std::size_t j, double rg, double wg) {
-            if (wg > res.top_wa) {
-                res.top_wa = wg;
-                res.q_wa = j;
+        IntervalScan result{min_joint_gain, kMinGain, kMinGain, initial_joint_idx, n, n};
+        auto consider = [&](std::size_t point_idx, double range_gain, double where_at_gain) {
+            if (where_at_gain > result.best_where_at_gain) {
+                result.best_where_at_gain = where_at_gain;
+                result.best_where_at_idx = point_idx;
             }
-            if (rg + wg > res.top_joint) {
-                res.top_joint = rg + wg;
-                res.q_joint = j;
+            if (range_gain + where_at_gain > result.best_joint_gain) {
+                result.best_joint_gain = range_gain + where_at_gain;
+                result.best_joint_idx = point_idx;
             }
         };
-        const std::size_t span = c - a;
-        if (span <= 512 || (hi - lo) <= 16) {
-            for (std::size_t j = a + 1; j < c; ++j) {
-                const double rg = eval_rng(j);
-                if (rg > res.top_rng) {
-                    res.top_rng = rg;
-                    res.q_rng = j;
+        const std::size_t span = end_idx - start_idx;
+        if (span <= kMaxFullScanSpan || (past_last_probe - first_probe) <= kMaxFullScanProbes) {
+            for (std::size_t point_idx = start_idx + 1; point_idx < end_idx; ++point_idx) {
+                const double range_gain = range_gain_at(point_idx);
+                if (range_gain > result.best_range_gain) {
+                    result.best_range_gain = range_gain;
+                    result.best_range_idx = point_idx;
                 }
-                consider(j, rg, eval_wa_gain(j));
+                consider(point_idx, range_gain, score_where_at_gain(point_idx));
             }
-            return res;
+            return result;
         }
-        const std::size_t step = std::max<std::size_t>(1, span / 256);
-        std::size_t coarse_j = init_joint;
-        for (std::size_t j = a + 1; j < c; ++j) {
-            const double rg = eval_rng(j);
-            if (rg > res.top_rng) {
-                res.top_rng = rg;
-                res.q_rng = j;
+        const std::size_t stride = std::max<std::size_t>(1, span / kTargetCoarseSamples);
+        std::size_t best_sample_idx = initial_joint_idx;
+        for (std::size_t point_idx = start_idx + 1; point_idx < end_idx; ++point_idx) {
+            const double range_gain = range_gain_at(point_idx);
+            if (range_gain > result.best_range_gain) {
+                result.best_range_gain = range_gain;
+                result.best_range_idx = point_idx;
             }
-            if ((j - a) % step == 0) {
-                const double prev_top = res.top_joint;
-                consider(j, rg, eval_wa_gain(j));
-                if (res.top_joint > prev_top)
-                    coarse_j = j;
+            if ((point_idx - start_idx) % stride == 0) {
+                const double previous_best_gain = result.best_joint_gain;
+                consider(point_idx, range_gain, score_where_at_gain(point_idx));
+                if (result.best_joint_gain > previous_best_gain)
+                    best_sample_idx = point_idx;
             }
         }
-        if (coarse_j < n) {
-            const std::size_t win_lo = coarse_j > a + step ? coarse_j - step : a + 1;
-            const std::size_t win_hi = std::min(c - 1, coarse_j + step);
-            for (std::size_t j = win_lo; j <= win_hi; ++j)
-                consider(j, eval_rng(j), eval_wa_gain(j));
+        if (best_sample_idx < n) {
+            const std::size_t first_idx =
+                best_sample_idx > start_idx + stride ? best_sample_idx - stride : start_idx + 1;
+            const std::size_t last_idx = std::min(end_idx - 1, best_sample_idx + stride);
+            for (std::size_t point_idx = first_idx; point_idx <= last_idx; ++point_idx)
+                consider(point_idx, range_gain_at(point_idx), score_where_at_gain(point_idx));
         }
-        if (res.q_rng < n)
-            consider(res.q_rng, res.top_rng, eval_wa_gain(res.q_rng));
-        return res;
+        if (result.best_range_idx < n)
+            consider(result.best_range_idx, result.best_range_gain,
+                     score_where_at_gain(result.best_range_idx));
+        return result;
     }
 
     // Up to 8 top global unkept insertion points (Fréchet max/RMS + Range + Where-At)
@@ -704,12 +712,12 @@ struct Greedy::LocalContext {
             if (c <= a + 1)
                 continue;
             const auto scan = scan_interval(a, c, seg_wa_score[r] * g.m_probe_weight);
-            if (scan.q_joint < n)
-                best_joint.push_back({scan.top_joint, scan.q_joint});
-            if (scan.q_wa < n)
-                best_wa_only.push_back({scan.top_wa, scan.q_wa});
-            if (scan.q_rng < n)
-                best_rng_only.push_back({scan.top_rng, scan.q_rng});
+            if (scan.best_joint_idx < n)
+                best_joint.push_back({scan.best_joint_gain, scan.best_joint_idx});
+            if (scan.best_where_at_idx < n)
+                best_wa_only.push_back({scan.best_where_at_gain, scan.best_where_at_idx});
+            if (scan.best_range_idx < n)
+                best_rng_only.push_back({scan.best_range_gain, scan.best_range_idx});
         }
         auto sort_ins = [](auto &v) {
             std::ranges::sort(v, [](const InsertScore &a, const InsertScore &c) {
@@ -762,13 +770,13 @@ Greedy::refine_candidates(std::span<const std::size_t> kept, std::span<const dou
             continue;
         for (auto e = m_offsets[cur]; e < m_offsets[cur + 1]; ++e)
             --ctx.box_hits[m_point_boxes[e]];
-        const double cur_score =
-            ctx.eval_rng(cur) + (ctx.seg_wa_score[m - 1] + ctx.seg_wa_score[m]) * m_probe_weight;
+        const double cur_score = ctx.range_gain_at(cur) +
+                                 (ctx.seg_wa_score[m - 1] + ctx.seg_wa_score[m]) * m_probe_weight;
         const auto scan = ctx.scan_interval(a, c, 0.0, cur_score, cur);
         for (auto e = m_offsets[cur]; e < m_offsets[cur + 1]; ++e)
             ++ctx.box_hits[m_point_boxes[e]];
-        if (scan.q_joint != cur && scan.top_joint > cur_score + kMinGain)
-            shifts.push_back({scan.top_joint - cur_score, m, scan.q_joint});
+        if (scan.best_joint_idx != cur && scan.best_joint_gain > cur_score + kMinGain)
+            shifts.push_back({scan.best_joint_gain - cur_score, m, scan.best_joint_idx});
     }
     std::ranges::sort(shifts, [](const ShiftProposal &a, const ShiftProposal &c) {
         return a.gain > c.gain || (a.gain == c.gain && a.m < c.m);

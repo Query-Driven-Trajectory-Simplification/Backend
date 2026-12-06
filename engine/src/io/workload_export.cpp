@@ -153,33 +153,11 @@ void write_join_parquet(std::span<const evaluator::JoinPair> pairs,
                   path);
 }
 
-void write_clusters_parquet(std::span<const std::vector<std::int32_t>> clusters,
-                            const std::filesystem::path &path) {
-    arrow::Int64Builder cluster_indices;
-    arrow::Int32Builder trajectory_ids;
-    arrow::BooleanBuilder medoids;
-    for (std::size_t c = 0; c < clusters.size(); ++c) {
-        for (std::size_t i = 0; i < clusters[c].size(); ++i) {
-            check_arrow(cluster_indices.Append(static_cast<std::int64_t>(c)));
-            check_arrow(trajectory_ids.Append(clusters[c][i]));
-            check_arrow(medoids.Append(i == 0));
-        }
-    }
-    const auto schema = arrow::schema({arrow::field("cluster", arrow::int64()),
-                                       arrow::field("trajectory_id", arrow::int32()),
-                                       arrow::field("medoid", arrow::boolean())});
-    write_parquet(
-        arrow::Table::Make(schema, {unwrap(cluster_indices.Finish()),
-                                    unwrap(trajectory_ids.Finish()), unwrap(medoids.Finish())}),
-        path);
-}
-
 } // namespace
 
 void export_workloads(const std::filesystem::path &dir, const core::TrajectoryDb &database,
                       std::span<const query::RangeQuery> range, const query::KnnWorkload &knn,
-                      const query::JoinWorkload &join,
-                      const query::RouteClusteringWorkload *clustering) {
+                      const query::JoinWorkload &join) {
     std::vector<std::vector<std::int32_t>> range_answers;
     range_answers.reserve(range.size());
     for (const auto &[box, reference] : range)
@@ -194,33 +172,20 @@ void export_workloads(const std::filesystem::path &dir, const core::TrajectoryDb
                            trajectory_ids(database, entry.reference)});
     write_knn_parquet(answers, dir / "knn_original.parquet");
 
-    const bool self = join.mode == query::JoinMode::Self;
     std::vector<evaluator::JoinPair> pairs;
     for (const auto &entry : join.entries) {
-        const auto first = self ? database.trajectory(entry.query_index).trajectory_id
-                                : join.queries.trajectory(entry.query_index).trajectory_id;
+        const auto first = join.queries.trajectory(entry.query_index).trajectory_id;
         for (const auto j : entry.reference)
             pairs.push_back({first, database.trajectory(j).trajectory_id});
     }
     write_join_parquet(pairs, dir / "join_original.parquet");
-
-    if (clustering) {
-        std::vector<std::vector<std::int32_t>> clusters;
-        clusters.reserve(clustering->reference.members.size());
-        for (const auto &members : clustering->reference.members)
-            clusters.push_back(trajectory_ids(database, members));
-        write_clusters_parquet(clusters, dir / "clustering_original.parquet");
-    }
 }
 
 void export_results(const std::filesystem::path &dir, std::string_view name,
-                    const evaluator::EvaluationResult &evaluation, bool clustering) {
+                    const evaluator::EvaluationResult &evaluation) {
     write_range_parquet(evaluation.range, dir / ("range_" + std::string(name) + ".parquet"));
     write_knn_parquet(evaluation.knn, dir / ("knn_" + std::string(name) + ".parquet"));
     write_join_parquet(evaluation.join, dir / ("join_" + std::string(name) + ".parquet"));
-    if (clustering)
-        write_clusters_parquet(evaluation.clusters,
-                               dir / ("clustering_" + std::string(name) + ".parquet"));
 }
 
 void export_trajectories(const std::filesystem::path &dir, std::string_view name,

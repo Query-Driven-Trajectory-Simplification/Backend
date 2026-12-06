@@ -5,7 +5,6 @@
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
-#include "backend/engine/query/route_clustering.hpp"
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 
@@ -18,11 +17,10 @@ namespace io {
 
 void export_workloads(const std::filesystem::path &dir, const core::TrajectoryDb &database,
                       std::span<const query::RangeQuery> range, const query::KnnWorkload &knn,
-                      const query::JoinWorkload &join,
-                      const query::RouteClusteringWorkload *clustering);
+                      const query::JoinWorkload &join);
 
 void export_results(const std::filesystem::path &dir, std::string_view name,
-                    const evaluator::EvaluationResult &evaluation, bool clustering);
+                    const evaluator::EvaluationResult &evaluation);
 
 void export_trajectories(const std::filesystem::path &dir, std::string_view name,
                          const core::TrajectoryDb &database);

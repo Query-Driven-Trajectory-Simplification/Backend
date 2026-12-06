@@ -677,23 +677,27 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
             std::vector<TradeOffer> buy(n), sell(n);
             core::parallel_for(n, [&](std::size_t i) {
                 auto &maker = maker_for(makers, objective, i, caps[i]);
-                const auto rw = range.weights(i);
+                const auto range_weights = range.weights(i);
                 const auto proposals = maker.greedy().point_trade_candidates(
-                    kept[i], rw, objective.scale(Objective::Range), objective.segments(i));
-                auto score_best = [&](const std::vector<std::vector<std::size_t>> &cands) {
+                    kept[i], range_weights, objective.scale(Objective::Range),
+                    objective.segments(i));
+                auto score_best = [&](const std::vector<std::vector<std::size_t>> &candidates) {
                     TradeOffer best;
-                    for (const auto &candidate : cands) {
+                    for (const auto &candidate : candidates) {
                         const PreparedTrajectory prepared(db.trajectory(i), candidate);
                         const auto view = prepared.view();
-                        const auto prof = objective.deviation_profile(i, view);
-                        double dev = prof.max_m;
-                        const double base = objective.separable(i, view, prof) - separable[i] +
-                                            join.gain(i, view, dev) + range.gain(i, view);
-                        const double need = std::isfinite(best.gain)
-                                                ? best.gain - base
-                                                : -std::numeric_limits<double>::infinity();
+                        const auto deviation_profile = objective.deviation_profile(i, view);
+                        double candidate_deviation_m = deviation_profile.max_m;
+                        const double non_knn_gain =
+                            objective.separable(i, view, deviation_profile) - separable[i] +
+                            join.gain(i, view, candidate_deviation_m) + range.gain(i, view);
+                        const double knn_gain_to_beat =
+                            std::isfinite(best.gain) ? best.gain - non_knn_gain
+                                                     : -std::numeric_limits<double>::infinity();
                         const double gain =
-                            base + knn.propose_bounded(i, view, state_error[i] + dev, need);
+                            non_knn_gain +
+                            knn.propose_bounded(i, view, state_error[i] + candidate_deviation_m,
+                                                knn_gain_to_beat);
                         if (gain > best.gain)
                             best = {gain, candidate};
                     }
@@ -714,24 +718,24 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                 if (std::isfinite(sell[i].gain))
                     sellers.push_back({sell[i].gain, i});
             }
-            auto desc_det = [](const auto &a, const auto &b) {
+            auto higher_gain_first = [](const auto &a, const auto &b) {
                 return a.first > b.first || (a.first == b.first && a.second < b.second);
             };
-            std::ranges::sort(buyers, desc_det);
-            std::ranges::sort(sellers, desc_det);
+            std::ranges::sort(buyers, higher_gain_first);
+            std::ranges::sort(sellers, higher_gain_first);
             std::vector<char> used(n, 0);
             std::vector<std::pair<std::size_t, std::size_t>> pairs; // (seller, buyer)
-            std::size_t s = 0;
-            for (const auto &[buy_gain, r] : buyers) {
-                if (used[r])
+            std::size_t first_available_seller = 0;
+            for (const auto &[buy_gain, buyer] : buyers) {
+                if (used[buyer])
                     continue;
-                const auto match =
-                    detail::find_profitable_seller(sellers, used, s, r, buy_gain, kMinImprovement);
-                if (match == sellers.size())
+                const auto seller_position = detail::find_profitable_seller(
+                    sellers, used, first_available_seller, buyer, buy_gain, kMinImprovement);
+                if (seller_position == sellers.size())
                     continue;
-                const auto seller = sellers[match].second;
-                used[r] = used[seller] = 1;
-                pairs.push_back({seller, r});
+                const auto seller = sellers[seller_position].second;
+                used[buyer] = used[seller] = 1;
+                pairs.push_back({seller, buyer});
             }
             if (pairs.empty()) {
                 std::cout << std::format("teacher: {} round {}: 0 pairs, sweep {:.1f} s\n", label,
@@ -761,84 +765,96 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
             start = std::chrono::steady_clock::now();
 
             // Precompute exact independent outcomes/distances for all matched sellers and buyers
-            const std::size_t pcount = pairs.size();
-            std::vector<std::optional<PreparedTrajectory>> s_prep(pcount), b_prep(pcount);
-            std::vector<double> s_dev(pcount), s_sep(pcount), b_dev(pcount), b_sep(pcount);
-            std::vector<std::vector<char>> s_join(pcount), s_range(pcount), b_join(pcount),
-                b_range(pcount);
-            std::vector<std::vector<double>> s_knn(pcount), b_knn(pcount);
-            core::parallel_for(pcount, [&](std::size_t idx) {
-                const auto [seller, buyer] = pairs[idx];
-                s_prep[idx].emplace(db.trajectory(seller), sell[seller].kept);
-                const auto sv = s_prep[idx]->view();
-                const auto s_prof = objective.deviation_profile(seller, sv);
-                s_dev[idx] = s_prof.max_m;
-                s_sep[idx] = objective.separable(seller, sv, s_prof);
-                s_join[idx] = join.outcomes(seller, sv);
-                s_range[idx] = range.coverage(seller, sv);
-                s_knn[idx] = knn.distances(seller, sv, false);
+            const std::size_t pair_count = pairs.size();
+            std::vector<std::optional<PreparedTrajectory>> seller_prepared(pair_count),
+                buyer_prepared(pair_count);
+            std::vector<double> seller_deviation_m(pair_count), seller_separable_score(pair_count),
+                buyer_deviation_m(pair_count), buyer_separable_score(pair_count);
+            std::vector<std::vector<char>> seller_join_outcomes(pair_count),
+                seller_range_coverage(pair_count), buyer_join_outcomes(pair_count),
+                buyer_range_coverage(pair_count);
+            std::vector<std::vector<double>> seller_knn_distances(pair_count),
+                buyer_knn_distances(pair_count);
+            core::parallel_for(pair_count, [&](std::size_t pair_idx) {
+                const auto [seller, buyer] = pairs[pair_idx];
+                seller_prepared[pair_idx].emplace(db.trajectory(seller), sell[seller].kept);
+                const auto seller_view = seller_prepared[pair_idx]->view();
+                const auto seller_profile = objective.deviation_profile(seller, seller_view);
+                seller_deviation_m[pair_idx] = seller_profile.max_m;
+                seller_separable_score[pair_idx] =
+                    objective.separable(seller, seller_view, seller_profile);
+                seller_join_outcomes[pair_idx] = join.outcomes(seller, seller_view);
+                seller_range_coverage[pair_idx] = range.coverage(seller, seller_view);
+                seller_knn_distances[pair_idx] = knn.distances(seller, seller_view, false);
 
-                b_prep[idx].emplace(db.trajectory(buyer), buy[buyer].kept);
-                const auto bv = b_prep[idx]->view();
-                const auto b_prof = objective.deviation_profile(buyer, bv);
-                b_dev[idx] = b_prof.max_m;
-                b_sep[idx] = objective.separable(buyer, bv, b_prof);
-                b_join[idx] = join.outcomes(buyer, bv);
-                b_range[idx] = range.coverage(buyer, bv);
-                b_knn[idx] = knn.distances(buyer, bv, false);
+                buyer_prepared[pair_idx].emplace(db.trajectory(buyer), buy[buyer].kept);
+                const auto buyer_view = buyer_prepared[pair_idx]->view();
+                const auto buyer_profile = objective.deviation_profile(buyer, buyer_view);
+                buyer_deviation_m[pair_idx] = buyer_profile.max_m;
+                buyer_separable_score[pair_idx] =
+                    objective.separable(buyer, buyer_view, buyer_profile);
+                buyer_join_outcomes[pair_idx] = join.outcomes(buyer, buyer_view);
+                buyer_range_coverage[pair_idx] = range.coverage(buyer, buyer_view);
+                buyer_knn_distances[pair_idx] = knn.distances(buyer, buyer_view, false);
             });
 
             const double before = value;
             std::size_t accepted = 0;
-            for (std::size_t idx = 0; idx < pcount; ++idx) {
-                const auto [seller, buyer] = pairs[idx];
-                auto old_kept = kept[seller];
-                auto old_knn = knn.stored(seller);
-                const double old_sep = separable[seller];
-                const double old_err = state_error[seller];
+            for (std::size_t pair_idx = 0; pair_idx < pair_count; ++pair_idx) {
+                const auto [seller, buyer] = pairs[pair_idx];
+                auto previous_kept = kept[seller];
+                auto previous_knn_distances = knn.stored(seller);
+                const double previous_separable_score = separable[seller];
+                const double previous_deviation_m = state_error[seller];
 
-                auto s_jp = join.propose(seller, std::move(s_join[idx]));
-                auto s_rp = range.propose(seller, std::move(s_range[idx]));
-                const double first_gain = s_sep[idx] - separable[seller] + s_jp.gain + s_rp.gain +
-                                          knn.propose(seller, s_knn[idx]);
-                join.apply(s_jp);
-                range.apply(s_rp);
-                knn.apply(seller, s_knn[idx]);
-                owned[seller] = std::move(*s_prep[idx]);
+                auto seller_join_proposal =
+                    join.propose(seller, std::move(seller_join_outcomes[pair_idx]));
+                auto seller_range_proposal =
+                    range.propose(seller, std::move(seller_range_coverage[pair_idx]));
+                const double seller_gain = seller_separable_score[pair_idx] - separable[seller] +
+                                           seller_join_proposal.gain + seller_range_proposal.gain +
+                                           knn.propose(seller, seller_knn_distances[pair_idx]);
+                join.apply(seller_join_proposal);
+                range.apply(seller_range_proposal);
+                knn.apply(seller, seller_knn_distances[pair_idx]);
+                owned[seller] = std::move(*seller_prepared[pair_idx]);
                 state[seller] = owned[seller].view();
                 kept[seller] = std::move(sell[seller].kept);
-                separable[seller] = s_sep[idx];
-                state_error[seller] = s_dev[idx];
+                separable[seller] = seller_separable_score[pair_idx];
+                state_error[seller] = seller_deviation_m[pair_idx];
 
-                auto b_jp = join.propose(buyer, std::move(b_join[idx]));
-                auto b_rp = range.propose(buyer, std::move(b_range[idx]));
-                const double second_gain = b_sep[idx] - separable[buyer] + b_jp.gain + b_rp.gain +
-                                           knn.propose(buyer, b_knn[idx]);
-                if (first_gain + second_gain > kMinImprovement) {
-                    join.apply(b_jp);
-                    range.apply(b_rp);
-                    knn.apply(buyer, b_knn[idx]);
-                    owned[buyer] = std::move(*b_prep[idx]);
+                auto buyer_join_proposal =
+                    join.propose(buyer, std::move(buyer_join_outcomes[pair_idx]));
+                auto buyer_range_proposal =
+                    range.propose(buyer, std::move(buyer_range_coverage[pair_idx]));
+                const double buyer_gain = buyer_separable_score[pair_idx] - separable[buyer] +
+                                          buyer_join_proposal.gain + buyer_range_proposal.gain +
+                                          knn.propose(buyer, buyer_knn_distances[pair_idx]);
+                if (seller_gain + buyer_gain > kMinImprovement) {
+                    join.apply(buyer_join_proposal);
+                    range.apply(buyer_range_proposal);
+                    knn.apply(buyer, buyer_knn_distances[pair_idx]);
+                    owned[buyer] = std::move(*buyer_prepared[pair_idx]);
                     state[buyer] = owned[buyer].view();
                     kept[buyer] = std::move(buy[buyer].kept);
-                    separable[buyer] = b_sep[idx];
-                    state_error[buyer] = b_dev[idx];
-                    value += first_gain + second_gain;
+                    separable[buyer] = buyer_separable_score[pair_idx];
+                    state_error[buyer] = buyer_deviation_m[pair_idx];
+                    value += seller_gain + buyer_gain;
                     ++accepted;
                     if (trace)
                         trace->moves.push_back({std::string(label), round, buyer, seller, -1, -1,
                                                 first_gain + second_gain});
                 } else {
-                    PreparedTrajectory old_prepared(db.trajectory(seller), old_kept);
-                    const auto old_view = old_prepared.view();
-                    join.apply(join.propose(seller, old_view));
-                    range.apply(range.propose(seller, old_view));
-                    knn.apply(seller, old_knn);
-                    owned[seller] = std::move(old_prepared);
+                    PreparedTrajectory previous_prepared(db.trajectory(seller), previous_kept);
+                    const auto previous_view = previous_prepared.view();
+                    join.apply(join.propose(seller, previous_view));
+                    range.apply(range.propose(seller, previous_view));
+                    knn.apply(seller, previous_knn_distances);
+                    owned[seller] = std::move(previous_prepared);
                     state[seller] = owned[seller].view();
-                    kept[seller] = std::move(old_kept);
-                    separable[seller] = old_sep;
-                    state_error[seller] = old_err;
+                    kept[seller] = std::move(previous_kept);
+                    separable[seller] = previous_separable_score;
+                    state_error[seller] = previous_deviation_m;
                 }
             }
             total_accepted += accepted;
@@ -848,7 +864,7 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
             std::cout << std::format(
                 "teacher: {} round {}: {} pairs, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
-                label, round, pcount, accepted, before, value, knn_correction, sweep_s, watch_s,
+                label, round, pair_count, accepted, before, value, knn_correction, sweep_s, watch_s,
                 core::seconds_since(start));
             if (accepted == 0 || (value - before) < min_round_gain)
                 break;

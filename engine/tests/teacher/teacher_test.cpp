@@ -474,10 +474,7 @@ TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
 
 TEST_F(TeacherTest, RankingKnnIsTrackedExactly) {
     const auto db = random_db(2, 24, 20);
-    auto config = small_config();
-    // Discrete distances order exactly, without the continuous ranking's 1 mm ties
-    config.frechet = query::FrechetVariant::Discrete;
-    const auto workloads = teacher::load_or_build_workloads(db, config, 9, m_dir);
+    const auto workloads = teacher::load_or_build_workloads(db, small_config(), 9, m_dir);
     const teacher::Objective objective(db, workloads);
     const auto floor = endpoints(db), full = every_point(db);
     EXPECT_NEAR(objective.total(floor), 0.0, 1e-12);
@@ -737,13 +734,13 @@ TEST_F(TeacherTest, CoarseScreenAgreesWithTheFullTest) {
             const auto kept = selection::rdp::simplify(original, b);
             const teacher::PreparedTrajectory candidate(original, kept);
             for (std::size_t j = 0; j < db.size(); ++j) {
-                const double d = query::frechet_distance(db.trajectory(j), candidate.view(),
-                                                         query::FrechetVariant::Continuous);
+                const double d =
+                    query::continuous_frechet_distance(db.trajectory(j), candidate.view());
                 for (const double r : {d - 6.0, d - 0.01, d + 0.01, d + 6.0, d * 0.5, d * 2.0}) {
                     if (!(r > 0))
                         continue;
-                    const bool full = query::frechet_within(db.trajectory(j), candidate.view(), r,
-                                                            query::FrechetVariant::Continuous);
+                    const bool full =
+                        query::continuous_frechet_within(db.trajectory(j), candidate.view(), r);
                     EXPECT_EQ(objective.original_within(j, candidate.view(), r), full)
                         << i << " " << j << " " << b << " " << r;
                     (full ? hits : misses) += 1;
@@ -802,8 +799,8 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
                             if (!entry.valid)
                                 continue;
                             if (std::ranges::find(entry.top, i) != entry.top.end() &&
-                                query::frechet_within(db.trajectory(e), views[i], entry.cutoff,
-                                                      workloads.frechet))
+                                query::continuous_frechet_within(db.trajectory(e), views[i],
+                                                                 entry.cutoff))
                                 knn += per_knn;
                             if (workloads.ranked.size() == db.size() &&
                                 workloads.ranked[e].size() > workloads.k) {
@@ -811,8 +808,8 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
                                 for (std::size_t r = workloads.k; r < workloads.ranked[e].size();
                                      ++r) {
                                     if (workloads.ranked[e][r].index == i &&
-                                        query::frechet_within(db.trajectory(e), views[i], inside,
-                                                              workloads.frechet))
+                                        query::continuous_frechet_within(db.trajectory(e), views[i],
+                                                                         inside))
                                         knn -= per_knn;
                                 }
                             }
@@ -998,54 +995,47 @@ core::TrajectoryDb near_duplicates(std::uint64_t seed, std::size_t count, std::s
 
 TEST_F(TeacherTest, BoundedKnnProposalsMatchFullDistances) {
     const auto db = near_duplicates(5, 24, 20);
-    for (const auto variant :
-         {query::FrechetVariant::Continuous, query::FrechetVariant::Discrete}) {
-        SCOPED_TRACE(variant == query::FrechetVariant::Continuous ? "continuous" : "discrete");
-        auto config = small_config();
-        config.extra_join_eps_m.clear();
-        config.k = 2;
-        config.frechet = variant;
-        const auto workloads = teacher::load_or_build_workloads(db, config, 3, m_dir);
-        const teacher::Objective objective(db, workloads);
-        std::mt19937_64 rng(8);
-        auto random_kept = [&](std::size_t i) {
-            const std::size_t n = db.trajectory(i).size();
-            std::vector<std::size_t> kept{0};
-            for (std::size_t k = 1; k + 1 < n; ++k)
-                if (rng() % 3 == 0)
-                    kept.push_back(k);
-            kept.push_back(n - 1);
-            return kept;
-        };
-        for (const bool start_full : {true, false}) {
-            teacher::KeptPointsPerTrajectory state =
-                start_full ? every_point(db) : teacher::KeptPointsPerTrajectory(db.size());
-            if (!start_full)
-                for (std::size_t i = 0; i < db.size(); ++i)
-                    state[i] = random_kept(i);
-            const teacher::KnnState knn(objective, state, db.size());
-            std::size_t changed = 0;
+    auto config = small_config();
+    config.extra_join_eps_m.clear();
+    config.k = 2;
+    const auto workloads = teacher::load_or_build_workloads(db, config, 3, m_dir);
+    const teacher::Objective objective(db, workloads);
+    std::mt19937_64 rng(8);
+    auto random_kept = [&](std::size_t i) {
+        const std::size_t n = db.trajectory(i).size();
+        std::vector<std::size_t> kept{0};
+        for (std::size_t k = 1; k + 1 < n; ++k)
+            if (rng() % 3 == 0)
+                kept.push_back(k);
+        kept.push_back(n - 1);
+        return kept;
+    };
+    for (const bool start_full : {true, false}) {
+        teacher::KeptPointsPerTrajectory state =
+            start_full ? every_point(db) : teacher::KeptPointsPerTrajectory(db.size());
+        if (!start_full)
             for (std::size_t i = 0; i < db.size(); ++i)
-                for (int trial = 0; trial < 8; ++trial) {
-                    const teacher::PreparedTrajectory candidate(db.trajectory(i), random_kept(i));
-                    const double full = knn.propose(i, knn.distances(i, candidate.view()));
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view()), full) << i;
-                    // With the deviation bounds of the current version and the candidate as reach
-                    const teacher::PreparedTrajectory current(db.trajectory(i), state[i]);
-                    const double reach = objective.deviation(i, current.view()) +
-                                         objective.deviation(i, candidate.view());
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach), full) << i;
-                    // With beat pruning: exact at or below full, strictly below beat when full <
-                    // beat
-                    EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach, full), full)
-                        << i;
-                    EXPECT_LT(knn.propose_bounded(i, candidate.view(), reach, full + 1e-6),
-                              full + 1e-6)
-                        << i;
-                    changed += full != 0.0;
-                }
-            EXPECT_GT(changed, 0u);
-        }
+                state[i] = random_kept(i);
+        const teacher::KnnState knn(objective, state, db.size());
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < db.size(); ++i)
+            for (int trial = 0; trial < 8; ++trial) {
+                const teacher::PreparedTrajectory candidate(db.trajectory(i), random_kept(i));
+                const double full = knn.propose(i, knn.distances(i, candidate.view()));
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view()), full) << i;
+                // With the deviation bounds of the current version and the candidate as reach
+                const teacher::PreparedTrajectory current(db.trajectory(i), state[i]);
+                const double reach = objective.deviation(i, current.view()) +
+                                     objective.deviation(i, candidate.view());
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach), full) << i;
+                // With beat pruning: exact at or below full, strictly below beat when full <
+                // beat
+                EXPECT_DOUBLE_EQ(knn.propose_bounded(i, candidate.view(), reach, full), full) << i;
+                EXPECT_LT(knn.propose_bounded(i, candidate.view(), reach, full + 1e-6), full + 1e-6)
+                    << i;
+                changed += full != 0.0;
+            }
+        EXPECT_GT(changed, 0u);
     }
 }
 
@@ -1178,26 +1168,21 @@ TEST(Teacher, RejectsUnknownArms) {
 
 TEST_F(TeacherTest, IndividualArmsMatchCombinedRun) {
     const auto db = random_db(3, 30, 25);
-    for (const auto variant :
-         {query::FrechetVariant::Discrete, query::FrechetVariant::Continuous}) {
-        SCOPED_TRACE(variant == query::FrechetVariant::Discrete ? "discrete" : "continuous");
-        auto config = small_config();
-        config.frechet = variant;
-        auto workloads = teacher::load_or_build_workloads(db, config, 11, m_dir);
-        const teacher::Teacher model(db, std::move(workloads), {}, 11);
-        const std::vector<std::string> arms(teacher::kArms.begin(), teacher::kArms.end());
-        const std::size_t budget = 2 * db.size() + 40;
-        const auto combined = model.run(budget, arms);
-        for (std::size_t a = 0; a < arms.size(); ++a) {
-            SCOPED_TRACE(arms[a]);
-            const std::vector<std::string> requested{arms[a]};
-            const auto alone = model.run(budget, requested);
-            ASSERT_EQ(alone.size(), 1u);
-            EXPECT_DOUBLE_EQ(alone[0].objective, combined[a].objective);
-            for (std::size_t i = 0; i < db.size(); ++i)
-                EXPECT_TRUE(std::ranges::equal(alone[0].simplification.trajectory(i),
-                                               combined[a].simplification.trajectory(i)));
-        }
+    auto config = small_config();
+    auto workloads = teacher::load_or_build_workloads(db, config, 11, m_dir);
+    const teacher::Teacher model(db, std::move(workloads), {}, 11);
+    const std::vector<std::string> arms(teacher::kArms.begin(), teacher::kArms.end());
+    const std::size_t budget = 2 * db.size() + 40;
+    const auto combined = model.run(budget, arms);
+    for (std::size_t a = 0; a < arms.size(); ++a) {
+        SCOPED_TRACE(arms[a]);
+        const std::vector<std::string> requested{arms[a]};
+        const auto alone = model.run(budget, requested);
+        ASSERT_EQ(alone.size(), 1u);
+        EXPECT_DOUBLE_EQ(alone[0].objective, combined[a].objective);
+        for (std::size_t i = 0; i < db.size(); ++i)
+            EXPECT_TRUE(std::ranges::equal(alone[0].simplification.trajectory(i),
+                                           combined[a].simplification.trajectory(i)));
     }
 }
 

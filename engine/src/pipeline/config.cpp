@@ -46,10 +46,9 @@ void parse_split_config(Config &config, const json &split) {
 }
 
 void parse_knn_config(Config &config, const json &knn) {
-    validate_keys(knn, {"k", "query_count", "p"}, "knn");
+    validate_keys(knn, {"k", "query_count"}, "knn");
     config.knn.k = knn.value("k", config.knn.k);
     config.knn.query_count = knn.value("query_count", config.knn.query_count);
-    config.knn.p = knn.value("p", config.knn.p);
 }
 
 void parse_range_config(Config &config, const json &range) {
@@ -91,28 +90,12 @@ void parse_where_at_scoring_config(Config &config, const json &scoring) {
 }
 
 void parse_join_config(Config &config, const json &join) {
-    validate_keys(join, {"query_count", "eps_m", "mode", "self_join", "score_eps_m"}, "join");
-    config.self_join = join.value("self_join", config.self_join);
-    if (join.contains("mode"))
-        config.join.mode = parse_enum<query::JoinMode>(join["mode"]);
+    validate_keys(join, {"query_count", "eps_m", "score_eps_m"}, "join");
     config.join.query_count = join.value("query_count", config.join.query_count);
     config.join.eps_m = join.value("eps_m", config.join.eps_m);
     config.join_score_eps_m = join.value("score_eps_m", config.join_score_eps_m);
     query::check_extra_thresholds(config.join_score_eps_m, config.join.eps_m,
                                   "config: join.score_eps_m");
-}
-
-void parse_clustering_config(Config &config, const json &clustering) {
-    validate_keys(clustering, {"enabled", "eps_m", "min_size"}, "clustering");
-    config.clustering.enabled = clustering.value("enabled", config.clustering.enabled);
-    config.clustering.eps_m = clustering.value("eps_m", config.clustering.eps_m);
-    if (clustering.contains("min_size")) {
-        // Checked before conversion, since a negative value would wrap around in size_t
-        const auto &min_size = clustering["min_size"];
-        if (!min_size.is_number_unsigned() || min_size.get<std::size_t>() < 2)
-            throw std::invalid_argument("config: clustering.min_size must be an integer >= 2");
-        config.clustering.min_size = min_size.get<std::size_t>();
-    }
 }
 
 void parse_teacher_config(Config &config, const json &section) {
@@ -170,7 +153,7 @@ Config parse_config(const json &data) {
     validate_keys(data,
                   {"data_path", "export_results", "export_dir", "seed", "budget_shares",
                    "allocation_alphas", "algorithms", "split", "knn", "range", "where_at",
-                   "where_at_scoring", "join", "clustering", "frechet", "teacher", "student"},
+                   "where_at_scoring", "join", "teacher", "student"},
                   "root");
     Config config;
 
@@ -204,16 +187,8 @@ Config parse_config(const json &data) {
     parse_where_at_config(config, data.value("where_at", json::object()));
     parse_where_at_scoring_config(config, data.value("where_at_scoring", json::object()));
     parse_join_config(config, data.value("join", json::object()));
-    parse_clustering_config(config, data.value("clustering", json::object()));
     parse_teacher_config(config, data.value("teacher", json::object()));
     parse_student_config(config, data.value("student", json::object()));
-    // One distance for every Fréchet-based query, so both sides of each comparison agree
-    if (data.contains("frechet")) {
-        const auto variant = parse_enum<query::FrechetVariant>(data["frechet"]);
-        config.knn.frechet = variant;
-        config.join.frechet = variant;
-        config.clustering.frechet = variant;
-    }
 
     return config;
 }
@@ -271,7 +246,6 @@ teacher::WorkloadConfig teacher_workload_config(const Config &config) {
     return {.k = config.knn.k,
             .join_eps_m = config.join.eps_m,
             .extra_join_eps_m = teacher_extra_join_eps_m(config),
-            .frechet = config.join.frechet,
             .range = range,
             .where_at = config.where_at};
 }

@@ -86,13 +86,8 @@ TEST(Join, FrechetHelpersMatchBruteForce) {
     for (std::size_t a = 0; a < db.size(); a += 7) {
         for (std::size_t b = 0; b < db.size(); ++b) {
             const double expected = frechet(db.trajectory(a), db.trajectory(b));
-            EXPECT_NEAR(query::frechet_distance(db.trajectory(a), db.trajectory(b)), expected,
-                        1e-9);
-            EXPECT_TRUE(query::frechet_within(db.trajectory(a), db.trajectory(b), expected));
-            if (expected > 0.0) {
-                EXPECT_FALSE(
-                    query::frechet_within(db.trajectory(a), db.trajectory(b), expected * 0.999));
-            }
+            EXPECT_NEAR(query::discrete_frechet_distance(db.trajectory(a), db.trajectory(b)),
+                        expected, 1e-9);
             EXPECT_LE(query::endpoint_lower_bound(db.trajectory(a), db.trajectory(b)),
                       expected + 1e-9);
         }
@@ -107,11 +102,10 @@ TEST(Join, MatchesBruteForce) {
         for (std::size_t q = 0; q < queries.size(); ++q) {
             std::vector<std::size_t> expected;
             for (std::size_t i = 0; i < db.size(); ++i) {
-                if (frechet(queries.trajectory(q), db.trajectory(i)) <= eps)
+                if (query::continuous_frechet_within(queries.trajectory(q), db.trajectory(i), eps))
                     expected.push_back(i);
             }
-            EXPECT_EQ(query::join(db, queries.trajectory(q), eps, query::FrechetVariant::Discrete),
-                      expected)
+            EXPECT_EQ(query::join(db, queries.trajectory(q), eps), expected)
                 << "query " << q << ", eps " << eps;
         }
     }
@@ -223,212 +217,18 @@ TEST(JoinEvaluator, EmptyWorkloadIsNaN) {
     EXPECT_EQ(scores.query_count, 0u);
 }
 
-TEST(SelfJoin, BothOperandsAreSimplifiedAndPairsAreUnordered) {
-    const Track bend{{39.9, 116.3}, {39.92, 116.3}, {39.9, 116.31}};
-    const auto db = make_db({bend, bend});
-    const auto workload = query::generate_self_join(db, 500);
-    ASSERT_EQ(workload.entries.size(), 2u);
-    EXPECT_EQ(workload.entries[0].candidates, (std::vector<std::size_t>{1}));
-    EXPECT_EQ(workload.entries[0].reference, (std::vector<std::size_t>{1}));
-    EXPECT_TRUE(workload.entries[1].candidates.empty());
-    core::Simplification one, both;
-    const std::vector<std::size_t> endpoints{0, 2}, full{0, 1, 2};
-    one.add_trajectory(endpoints);
-    one.add_trajectory(full);
-    both.add_trajectory(endpoints);
-    both.add_trajectory(endpoints);
-    EXPECT_DOUBLE_EQ(evaluator::evaluate_join(core::materialize(db, one), workload).f1, 0);
-    const auto scores = evaluator::evaluate_join(core::materialize(db, both), workload);
-    EXPECT_DOUBLE_EQ(scores.f1, 1);
-    EXPECT_EQ(scores.reference_pairs, 1u);
-    EXPECT_EQ(scores.predicted_pairs, 1u);
-    EXPECT_EQ(scores.true_positive_pairs, 1u);
-    EXPECT_EQ(scores.query_count, 2u);
-    EXPECT_EQ(scores.mode, query::JoinMode::Self);
-}
-
-TEST(SelfJoin, CountsFalsePositivesPerTrajectory) {
-    const Track up{{39.9, 116.3}, {39.92, 116.3}, {39.9, 116.31}};
-    const Track down{{39.9, 116.3}, {39.88, 116.3}, {39.9, 116.31}};
-    const auto db = make_db({up, up, down});
-    const auto workload = query::generate_self_join(db);
-    core::Simplification s;
-    const std::vector<std::size_t> endpoints{0, 2};
-    for (int i = 0; i < 3; ++i)
-        s.add_trajectory(endpoints);
-    const auto scores = evaluator::evaluate_join(core::materialize(db, s), workload);
-    EXPECT_EQ(scores.candidate_pairs, 3u);
-    EXPECT_EQ(scores.reference_pairs, 1u);
-    EXPECT_EQ(scores.predicted_pairs, 3u);
-    EXPECT_EQ(scores.true_positive_pairs, 1u);
-    // Trajectories 0 and 1 find their true partner plus a false one, F1 2/3 each. Trajectory 2
-    // has no true partner but finds two, F1 0.
-    EXPECT_DOUBLE_EQ(scores.f1, 4.0 / 9);
-    EXPECT_DOUBLE_EQ(scores.precision, 1.0 / 3);
-    EXPECT_DOUBLE_EQ(scores.recall, 1);
-    EXPECT_DOUBLE_EQ(scores.micro_f1, 0.5);
-    EXPECT_DOUBLE_EQ(scores.micro_precision, 1.0 / 3);
-    EXPECT_DOUBLE_EQ(scores.micro_recall, 1);
-}
-
-TEST(SelfJoin, EveryTrajectoryWeighsTheSameHoweverManyPartnersItHas) {
-    // Four copies of a straight line keep all 6 of their pairs, while a bend loses its only
-    // partner. Pooling pairs hides the loss; averaging over trajectories does not.
-    const Track bend{{39.9, 116.3}, {39.92, 116.3}, {39.9, 116.31}};
-    const Track line{{40.5, 116.3}, {40.5, 116.31}};
-    const auto db = make_db({bend, bend, line, line, line, line});
-    const auto workload = query::generate_self_join(db, 500);
-    core::Simplification s;
-    s.add_trajectory(std::vector<std::size_t>{0, 2});
-    s.add_trajectory(std::vector<std::size_t>{0, 1, 2});
-    for (int i = 0; i < 4; ++i)
-        s.add_trajectory(std::vector<std::size_t>{0, 1});
-    const auto scores = evaluator::evaluate_join(core::materialize(db, s), workload);
-    EXPECT_EQ(scores.reference_pairs, 7u);
-    EXPECT_EQ(scores.true_positive_pairs, 6u);
-    EXPECT_DOUBLE_EQ(scores.micro_f1, 12.0 / 13);
-    EXPECT_DOUBLE_EQ(scores.f1, 4.0 / 6);
-    EXPECT_DOUBLE_EQ(scores.recall, 4.0 / 6);
-    EXPECT_DOUBLE_EQ(scores.precision, 1);
-}
-
-TEST(SelfJoin, MatchesIndependentFullGridOnAllOriginalAndCompressedPairs) {
-    std::mt19937_64 rng(478);
-    const auto db = make_db(random_tracks(rng, 30));
-    core::Simplification s;
-    for (std::size_t i = 0; i < db.size(); ++i) {
-        const auto n = db.trajectory(i).size();
-        std::vector<std::size_t> kept{0};
-        for (std::size_t k = 1; k + 1 < n; ++k)
-            if (rng() % 3 == 0)
-                kept.push_back(k);
-        kept.push_back(n - 1);
-        s.add_trajectory(kept);
-    }
-    const auto compressed = core::materialize(db, s);
-    for (double eps : {100., 500., 1500.}) {
-        const auto workload = query::generate_self_join(db, eps, query::FrechetVariant::Discrete);
-        std::size_t truth = 0, predicted = 0, hits = 0;
-        for (std::size_t i = 0; i < db.size(); ++i) {
-            std::vector<std::size_t> expected;
-            for (std::size_t j = i + 1; j < db.size(); ++j) {
-                const bool ref = frechet(db.trajectory(i), db.trajectory(j)) <= eps;
-                const bool pred =
-                    frechet(compressed.trajectory(i), compressed.trajectory(j)) <= eps;
-                if (ref)
-                    expected.push_back(j);
-                truth += ref;
-                predicted += pred;
-                hits += ref && pred;
-            }
-            EXPECT_EQ(workload.entries[i].reference, expected);
-        }
-        const auto scores = evaluator::evaluate_join(compressed, workload);
-        EXPECT_EQ(scores.reference_pairs, truth);
-        EXPECT_EQ(scores.predicted_pairs, predicted);
-        EXPECT_EQ(scores.true_positive_pairs, hits);
-        if (truth + predicted)
-            EXPECT_DOUBLE_EQ(scores.micro_f1, 2.0 * hits / (truth + predicted));
-        else
-            EXPECT_TRUE(std::isnan(scores.micro_f1));
-        // Every trajectory as a query over all others
-        double f1_sum = 0.0;
-        std::size_t counted = 0;
-        for (std::size_t i = 0; i < db.size(); ++i) {
-            std::size_t ref = 0, pred = 0, both = 0;
-            for (std::size_t j = 0; j < db.size(); ++j) {
-                if (j == i)
-                    continue;
-                const bool r = frechet(db.trajectory(i), db.trajectory(j)) <= eps;
-                const bool p = frechet(compressed.trajectory(i), compressed.trajectory(j)) <= eps;
-                ref += r;
-                pred += p;
-                both += r && p;
-            }
-            if (ref + pred) {
-                f1_sum += 2.0 * static_cast<double>(both) / static_cast<double>(ref + pred);
-                ++counted;
-            }
-        }
-        if (counted)
-            EXPECT_NEAR(scores.f1, f1_sum / static_cast<double>(counted), 1e-12);
-        else
-            EXPECT_TRUE(std::isnan(scores.f1));
-        if (truth)
-            EXPECT_DOUBLE_EQ(evaluator::evaluate_join(db, workload).f1, 1);
-    }
-}
-
-TEST(SelfJoin, ConfigModeIgnoresHeldOutPoolSamplingAndSeed) {
-    const auto db = make_db({{{39.9, 116.3}}, {{39.9, 116.3}}, {{39.9, 116.3}}});
-    const query::JoinConfig config{.query_count = 1, .mode = query::JoinMode::Self};
-    const auto workload = query::generate_join_queries(db, make_db({}), config, 912);
-    const auto scores = evaluator::evaluate_join(db, workload);
-    EXPECT_EQ(scores.reference_pairs, 3u);
-    EXPECT_DOUBLE_EQ(scores.f1, 1);
-}
-
-TEST(SelfJoin, IncludesThresholdBoundaryAndPrunesEitherEndpoint) {
-    const auto db = make_db({{{39.9, 116.3}, {39.9, 116.31}},
-                             {{39.901, 116.3}, {39.901, 116.31}},
-                             {{39.9, 116.3}, {40.0, 116.31}},
-                             {{40.0, 116.3}, {39.9, 116.31}}});
-    const double eps = query::endpoint_lower_bound(db.trajectory(0), db.trajectory(1));
-    const auto workload = query::generate_self_join(db, eps);
-    EXPECT_EQ(workload.entries[0].candidates, (std::vector<std::size_t>{1}));
-    EXPECT_EQ(workload.entries[0].reference, (std::vector<std::size_t>{1}));
-}
-
-TEST(SelfJoin, EmptyPairSetsAreUndefinedAndInvalidInputsAreRejected) {
-    for (const auto &db :
-         {make_db({}), make_db({{{39.9, 116.3}}}), make_db({{{39.9, 116.3}}, {{40.9, 116.3}}})}) {
-        const auto scores = evaluator::evaluate_join(db, query::generate_self_join(db));
-        EXPECT_TRUE(std::isnan(scores.f1));
-        EXPECT_TRUE(std::isnan(scores.precision));
-        EXPECT_TRUE(std::isnan(scores.recall));
-        EXPECT_TRUE(std::isnan(scores.micro_f1));
-    }
-    const auto db = make_db({{{39.9, 116.3}}, {{39.9, 116.3}}});
-    for (double eps : {0., -1., std::numeric_limits<double>::infinity(),
-                       std::numeric_limits<double>::quiet_NaN()})
-        EXPECT_THROW(query::generate_self_join(db, eps), std::invalid_argument);
-    EXPECT_THROW(query::generate_self_join(make_db({{}})), std::invalid_argument);
-    const auto workload = query::generate_self_join(db);
-    EXPECT_THROW(evaluator::evaluate_join(make_db({}), workload), std::invalid_argument);
-    EXPECT_THROW(evaluator::evaluate_join(make_db({{{40.0, 116.3}}, {{39.9, 116.3}}}), workload),
-                 std::invalid_argument);
-    const std::vector<std::size_t> reverse{1, 0};
-    EXPECT_THROW(evaluator::evaluate_join(core::subset(db, reverse), workload),
-                 std::invalid_argument);
-}
-
-TEST(SelfJoin, EmptyReferenceWithFalsePositivesScoresZero) {
-    const auto db = make_db({{{39.9, 116.3}, {39.92, 116.3}, {39.9, 116.31}},
-                             {{39.9, 116.3}, {39.88, 116.3}, {39.9, 116.31}}});
-    core::Simplification s;
-    const std::vector<std::size_t> endpoints{0, 2};
-    s.add_trajectory(endpoints);
-    s.add_trajectory(endpoints);
-    const auto scores =
-        evaluator::evaluate_join(core::materialize(db, s), query::generate_self_join(db));
-    EXPECT_EQ(scores.reference_pairs, 0u);
-    EXPECT_EQ(scores.predicted_pairs, 1u);
-    EXPECT_DOUBLE_EQ(scores.f1, 0);
-    EXPECT_DOUBLE_EQ(scores.precision, 0);
-    EXPECT_TRUE(std::isnan(scores.recall));
-}
-
 TEST(JoinEvaluator, RunJoinReturnsMatchedPairsAsIds) {
     std::mt19937_64 rng(31);
     const auto db = make_db(random_tracks(rng, 80));
-    const auto workload = query::generate_self_join(db);
+    const auto pool = make_db(random_tracks(rng, 20));
+    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0});
     const auto evaluation = evaluator::run_join(db, workload);
     EXPECT_EQ(evaluation.pairs.size(), evaluation.scores.predicted_pairs);
 
     std::vector<std::pair<std::int32_t, std::int32_t>> expected, found;
     for (const auto &entry : workload.entries) {
         for (const auto j : entry.reference)
-            expected.emplace_back(db.trajectory(entry.query_index).trajectory_id,
+            expected.emplace_back(workload.queries.trajectory(entry.query_index).trajectory_id,
                                   db.trajectory(j).trajectory_id);
     }
     for (const auto &pair : evaluation.pairs)

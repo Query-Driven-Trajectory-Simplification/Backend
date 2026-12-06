@@ -64,22 +64,9 @@ Files:
 - **Normalised metric:** `(metric − floor) / (1 − floor)`. 0 means no better than endpoints only;
   1 means as good as the original.
 - **J4:** the pipeline's score on the held-out test workloads: the equal mean of four normalised
-  metrics (kNN, range, where-at, join). Route clustering is reported as a diagnostic only, because
-  it is built from the same Fréchet neighbour test as the join and would count it twice.
-  With `join.mode` `HeldOut` (the Geolife config) the join term compares original trajectories
-  from the query pool with the simplified database, so all four terms are held out. The database
-  self join, whose pairs the teacher trains on, is then reported separately (`norm_self_join`
-  and the thresholds in `thresholds.csv`) and is not part of J4. Results quoted
-  below predate this and have the self join inside the score.
-- **J4-self** (`J4_self`): the in-database setting, where the database's own trajectories are
-  the kNN and join queries. Its terms are self kNN (each database trajectory, compressed, searched
-  against the compressed database, itself excluded), J4's range and where-at, and the self join
-  averaged over `join.score_eps_m` like J4's join. Its kNN and join queries are the teacher's
-  training queries by definition, so only range, where-at and untrained thresholds are held out.
-  The self-kNN reference is read from the teacher's kNN cache (`self_knn_workload`); it depends
-  on the database alone. Without a teacher, `run` reports it as NaN.
-- **J5:** the earlier headline, J4 plus clustering. Results quoted below from earlier runs use it;
-  `teacher_eval` no longer writes it.
+  metrics (kNN, range, where-at, join). The join term compares original trajectories from the
+  held-out query pool with the simplified database (averaged over `join.eps_m` and
+  `join.score_eps_m`), so all four terms are held out.
 - **J_T:** the teacher's own score on its training workloads: J4's four terms on the database's
   own queries, plus the query-free shape and margin terms, weighted by `term_weights`. `teacher_eval`
   also writes `J_T4`, the equal mean of the four J4-like terms, so training gains can be compared
@@ -263,18 +250,20 @@ not. They matter because the join metric is F1: simplification can make negative
 - **Computation:** in parallel, for each trajectory e:
   1. find its k+2 nearest neighbours (`query::knn`) and remove e itself;
   2. keep the first k as `top`;
-  3. compute `cutoff`, the distance to the (k+1)th neighbour, with `query::frechet_distance`. This cutoff remains a proxy used by value curves. Ranking kNN
-     uses `query::knn_distance`, shared with the evaluator.
+  3. compute `cutoff`, the distance to the (k+1)th neighbour, with
+     `query::continuous_frechet_distance`. This cutoff remains a proxy used by value curves.
+     Ranking kNN uses `query::knn_distance`, shared with the evaluator.
 - **Output:** one `KnnEntry` per trajectory.
 
-### `collect_pairs(db, eps_m, frechet, positives, negatives)` — internal
+### `collect_pairs(db, eps_m, positives, negatives)` — internal
 
 - **Why:** this gives the join term its training pairs: what should match (positives) and what
   shouldn't (negatives).
-- **Input:** the database, the threshold, the Fréchet variant, and output vectors.
-- **Computation:** runs the engine's `query::generate_self_join`. For every candidate pair of each
-  entry, a pair in `reference` is a positive and any other pair is a negative. The pairs at
-  `join_eps_m` are cached; the extra thresholds are collected on every load.
+- **Input:** the database, the threshold, and output vectors.
+- **Computation:** scans all unordered pairs `(i, j)` in parallel, pruning pairs whose endpoints
+  exceed `eps_m`, and splits remaining pairs into `positives` (matching under
+  `continuous_frechet_within`) and `negatives`. The pairs at `join_eps_m` are cached; the extra
+  thresholds are collected on every load.
 - **Output:** the filled vectors.
 
 ### `save` / `load` / `write_pairs` / `read_pairs` / `put` / `get` — internal
@@ -414,7 +403,7 @@ trajectory can't have a point in a box the original had none in.
 
 ### `match`, `held_out_match`, `original_within` — public
 
-- `match`: `query::frechet_within` with the term's threshold and the workload's Fréchet variant.
+- `match`: `query::continuous_frechet_within` with the term's threshold.
 - `held_out_match`: whether original `link.other` finds candidate i. Each pair's originals get a
   distance bracket once (discrete Fréchet from above, exact below the largest threshold; Hausdorff
   from below). With dev = `simplification_bound(i)`, upper + dev ≤ ε proves a hit and
