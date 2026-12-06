@@ -86,13 +86,8 @@ TEST(Join, FrechetHelpersMatchBruteForce) {
     for (std::size_t a = 0; a < db.size(); a += 7) {
         for (std::size_t b = 0; b < db.size(); ++b) {
             const double expected = frechet(db.trajectory(a), db.trajectory(b));
-            EXPECT_NEAR(query::frechet_distance(db.trajectory(a), db.trajectory(b)), expected,
-                        1e-9);
-            EXPECT_TRUE(query::frechet_within(db.trajectory(a), db.trajectory(b), expected));
-            if (expected > 0.0) {
-                EXPECT_FALSE(
-                    query::frechet_within(db.trajectory(a), db.trajectory(b), expected * 0.999));
-            }
+            EXPECT_NEAR(query::discrete_frechet_distance(db.trajectory(a), db.trajectory(b)),
+                        expected, 1e-9);
             EXPECT_LE(query::endpoint_lower_bound(db.trajectory(a), db.trajectory(b)),
                       expected + 1e-9);
         }
@@ -107,11 +102,10 @@ TEST(Join, MatchesBruteForce) {
         for (std::size_t q = 0; q < queries.size(); ++q) {
             std::vector<std::size_t> expected;
             for (std::size_t i = 0; i < db.size(); ++i) {
-                if (frechet(queries.trajectory(q), db.trajectory(i)) <= eps)
+                if (query::continuous_frechet_within(queries.trajectory(q), db.trajectory(i), eps))
                     expected.push_back(i);
             }
-            EXPECT_EQ(query::join(db, queries.trajectory(q), eps, query::FrechetVariant::Discrete),
-                      expected)
+            EXPECT_EQ(query::join(db, queries.trajectory(q), eps), expected)
                 << "query " << q << ", eps " << eps;
         }
     }

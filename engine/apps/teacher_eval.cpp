@@ -238,7 +238,7 @@ void diagnose_knn(std::ofstream &out, std::uint64_t seed, const Arm &arm,
             return;
         const auto query = workload.queries.trajectory(workload.entries[q].query_index);
         auto distance = [&](const core::TrajectoryView &t) {
-            return query::frechet_distance(query, t, workload.frechet);
+            return query::continuous_frechet_distance(query, t);
         };
         for (const auto i : truth)
             if (deviation[i] > 0)

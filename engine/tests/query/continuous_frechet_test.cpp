@@ -64,9 +64,8 @@ TEST(ContinuousFrechet, AddingAVertexOnAnEdgeChangesNothing) {
     // Discrete Fréchet jumps to half the segment once one side gains its true midpoint
     const auto db = make_db({{{0, 0}, {1000, 0}}, {{0, 0}, {500, 0}, {1000, 0}}});
     EXPECT_NEAR(continuous(db, 0, 1), 0.0, 1e-2);
-    EXPECT_NEAR(query::frechet_distance(db.trajectory(0), db.trajectory(1)), 500.0, 1e-2);
+    EXPECT_NEAR(query::discrete_frechet_distance(db.trajectory(0), db.trajectory(1)), 500.0, 1e-2);
     EXPECT_TRUE(query::continuous_frechet_within(db.trajectory(0), db.trajectory(1), 1.0));
-    EXPECT_FALSE(query::frechet_within(db.trajectory(0), db.trajectory(1), 1.0));
 }
 
 TEST(ContinuousFrechet, KnownDistances) {
@@ -101,7 +100,7 @@ TEST(ContinuousFrechet, NeverAboveDiscreteAndInvariantUnderSubdivision) {
     for (std::size_t a = 0; a + 1 < n; a += 2) {
         const std::size_t b = a + 1;
         const double c = continuous(db, a, b);
-        EXPECT_LE(c, query::frechet_distance(db.trajectory(a), db.trajectory(b)) + 1e-2);
+        EXPECT_LE(c, query::discrete_frechet_distance(db.trajectory(a), db.trajectory(b)) + 1e-2);
         EXPECT_NEAR(c, continuous(db, a + n, b + n), 2e-2);
         EXPECT_NEAR(c, continuous(db, b, a), 2e-2);
     }
