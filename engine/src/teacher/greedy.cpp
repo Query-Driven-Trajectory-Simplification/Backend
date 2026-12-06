@@ -30,7 +30,8 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
     const auto &workloads = objective.workloads();
 
     const double range_scale = objective.scale(Objective::Range);
-    std::vector<std::uint32_t> count(n, 0);
+    m_box_run_offsets.reserve(objective.boxes(i).size() + 1);
+    m_box_weight.reserve(objective.boxes(i).size());
     m_box_run_offsets.push_back(0);
     for (const auto &[b, weight] : objective.boxes(i)) {
         const auto &box = workloads.range.queries[b].box;
@@ -47,21 +48,12 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
                 else
                     m_box_runs.push_back(
                         {static_cast<std::uint32_t>(k), static_cast<std::uint32_t>(k + 1)});
-                ++count[k];
             }
             in_run = inside;
         }
         m_box_run_offsets.push_back(static_cast<std::uint32_t>(m_box_runs.size()));
         m_box_weight.push_back(range_scale * weight);
     }
-    m_offsets.assign(n + 1, 0);
-    for (std::size_t k = 0; k < n; ++k)
-        m_offsets[k + 1] = m_offsets[k] + count[k];
-    m_point_boxes.resize(m_offsets[n]);
-    std::vector<std::uint64_t> at(m_offsets.begin(), m_offsets.end() - 1);
-    for (std::size_t b = 0; b < box_count(); ++b)
-        for_each_point(
-            b, [&](std::size_t k) { m_point_boxes[at[k]++] = static_cast<std::uint32_t>(b); });
 
     m_probes = objective.probes(i);
     if (!m_probes.empty())
@@ -102,17 +94,6 @@ std::pair<std::size_t, std::size_t> Greedy::probes_between(std::size_t from, std
                                            &Objective::Probe::t) -
                   m_probes.begin());
     return {lo, hi};
-}
-
-std::vector<double> Greedy::build_arc(std::span<const double> segments) const {
-    const std::size_t n = m_trajectory.size();
-    std::vector<double> arc(n, 0.0);
-    for (std::size_t j = 0; j + 1 < n; ++j)
-        arc[j + 1] =
-            arc[j] + (segments.empty() ? std::hypot(m_trajectory.x[j + 1] - m_trajectory.x[j],
-                                                    m_trajectory.y[j + 1] - m_trajectory.y[j])
-                                       : segments[j]);
-    return arc;
 }
 
 Greedy::SegGeom Greedy::eval_seg_geom(std::span<const double> arc, std::size_t from, std::size_t to,
@@ -180,8 +161,14 @@ struct Greedy::SequenceState {
           covered(g.box_count(), 0), range_gain(n, 0.0), where_at_gain(n, 0.0),
           current_scores(g.m_probes.size()) {
         seq.reserve(budget);
+        std::vector<double> diff(n + 1, 0.0);
         for (std::size_t box = 0; box < g.box_count(); ++box)
-            g.for_each_point(box, [&](std::size_t k) { range_gain[k] += g.m_box_weight[box]; });
+            g.add_box_to_diff(box, g.m_box_weight[box], diff);
+        double acc = 0.0;
+        for (std::size_t k = 0; k < n; ++k) {
+            acc += diff[k];
+            range_gain[k] = acc > 0.0 ? acc : 0.0;
+        }
     }
 
     bool keep(std::size_t j) {
@@ -190,9 +177,8 @@ struct Greedy::SequenceState {
         kept[j] = 1;
         seq.push_back(j);
         ++count;
-        for (auto e = g.m_offsets[j]; e < g.m_offsets[j + 1]; ++e) {
-            const auto box = g.m_point_boxes[e];
-            if (covered[box])
+        for (std::size_t box = 0; box < g.box_count(); ++box) {
+            if (covered[box] || !g.box_contains(box, j))
                 continue;
             covered[box] = 1;
             g.for_each_point(box, [&](std::size_t k) { range_gain[k] -= g.m_box_weight[box]; });
@@ -275,7 +261,7 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
 
     const double shape_far = m_max_shape * m_max_shape * (1.0 + 1e-12);
     const double shape_near = m_min_shape * m_min_shape * (1.0 - 1e-12);
-    const auto arc = build_arc(m_objective.segments(m_index));
+    const auto arc = m_objective.arc(m_index);
     const double total_len = arc[n - 1];
 
     struct ActiveSeg {
@@ -410,10 +396,11 @@ struct Greedy::LocalContext {
     double shape_far = 0.0;
     double shape_near = 0.0;
     double arc_scale = 0.0;
+    std::span<const double> arc;
     std::vector<char> is_kept;
-    std::vector<double> arc;
-    std::vector<std::uint32_t> box_hits;
     std::vector<double> live_box_weight;
+    std::vector<double> uncovered_gain; // range gain of each point from uncovered boxes
+    std::vector<std::vector<std::uint32_t>> sole_boxes; // boxes covered solely by kept[m]
     std::vector<double> seg_err;
     std::vector<double> seg_rms;
     std::vector<double> seg_arc_shape;
@@ -423,26 +410,49 @@ struct Greedy::LocalContext {
     std::vector<std::size_t> rms_order;
 
     LocalContext(const Greedy &greedy, std::span<const std::size_t> kept_set,
-                 std::span<const double> range_weights, double range_scale,
-                 std::span<const double> segments)
+                 std::span<const double> range_weights, double range_scale)
         : g(greedy), kept(kept_set), n(g.m_trajectory.size()), b(kept_set.size()), segs(b - 1),
           far(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
           near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)),
           shape_far(g.m_max_shape * g.m_max_shape * (1.0 + 1e-12)),
-          shape_near(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)), is_kept(n, 0),
-          arc(g.build_arc(segments)), box_hits(g.box_count(), 0),
-          live_box_weight(g.box_count(), 0.0), seg_err(segs, 0.0), seg_rms(segs, 0.0),
+          shape_near(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)),
+          arc(g.m_objective.arc(g.m_index)), is_kept(n, 0), live_box_weight(g.box_count(), 0.0),
+          uncovered_gain(n, 0.0), sole_boxes(b), seg_err(segs, 0.0), seg_rms(segs, 0.0),
           seg_arc_shape(segs, 0.0), seg_wa_score(segs, 0.0), worst_pt(segs, n), seg_order(segs),
           rms_order(segs) {
         for (const auto idx : kept)
             is_kept[idx] = 1;
         arc_scale = arc[n - 1] > 0.0 ? g.m_arc_shape_weight / arc[n - 1] : 0.0;
-        for (const auto idx : kept)
-            for (auto e = g.m_offsets[idx]; e < g.m_offsets[idx + 1]; ++e)
-                ++box_hits[g.m_point_boxes[e]];
-        for (std::size_t box = 0; box < g.box_count(); ++box)
-            live_box_weight[box] =
+        std::vector<double> diff(n + 1, 0.0);
+        for (std::size_t box = 0; box < g.box_count(); ++box) {
+            const double w =
                 range_weights.empty() ? g.m_box_weight[box] : range_scale * range_weights[box];
+            live_box_weight[box] = w;
+            std::size_t hits = 0;
+            std::size_t sole_m = 0;
+            for (auto r = g.m_box_run_offsets[box]; r < g.m_box_run_offsets[box + 1]; ++r) {
+                const auto [first, last] = g.m_box_runs[r];
+                auto it = std::ranges::lower_bound(kept, static_cast<std::size_t>(first));
+                while (it != kept.end() && *it < last) {
+                    sole_m = static_cast<std::size_t>(it - kept.begin());
+                    ++hits;
+                    ++it;
+                    if (hits >= 2)
+                        break;
+                }
+                if (hits >= 2)
+                    break;
+            }
+            if (hits == 0)
+                g.add_box_to_diff(box, w, diff);
+            else if (hits == 1)
+                sole_boxes[sole_m].push_back(static_cast<std::uint32_t>(box));
+        }
+        double acc = 0.0;
+        for (std::size_t j = 0; j < n; ++j) {
+            acc += diff[j];
+            uncovered_gain[j] = acc > 0.0 ? acc : 0.0;
+        }
         for (std::size_t r = 0; r < segs; ++r) {
             const auto sg = seg_geom(kept[r], kept[r + 1]);
             seg_err[r] = sg.max_sq;
@@ -517,14 +527,6 @@ struct Greedy::LocalContext {
         return j;
     }
 
-    double range_gain_at(std::size_t j) const {
-        double gain = 0.0;
-        for (auto e = g.m_offsets[j]; e < g.m_offsets[j + 1]; ++e)
-            if (box_hits[g.m_point_boxes[e]] == 0)
-                gain += live_box_weight[g.m_point_boxes[e]];
-        return gain;
-    }
-
     // Up to 5 cheapest droppable interior knot positions m in [1, b - 2]
     std::vector<std::size_t> drop_candidates() const {
         if (b < 3)
@@ -539,9 +541,8 @@ struct Greedy::LocalContext {
         drops.reserve(b - 2);
         for (std::size_t m = 1; m + 1 < b; ++m) {
             double rng_loss = 0.0;
-            for (auto e = g.m_offsets[kept[m]]; e < g.m_offsets[kept[m] + 1]; ++e)
-                if (box_hits[g.m_point_boxes[e]] == 1)
-                    rng_loss += live_box_weight[g.m_point_boxes[e]];
+            for (const auto box : sole_boxes[m])
+                rng_loss += live_box_weight[box];
             double wa_loss = 0.0;
             if (g.m_probe_weight > 0.0)
                 wa_loss =
@@ -581,11 +582,16 @@ struct Greedy::LocalContext {
     // sample where-at gain first, then scan around the best sample.
     IntervalScan scan_interval(std::size_t start_idx, std::size_t end_idx,
                                double base_where_at_score, double min_joint_gain = kMinGain,
-                               std::size_t initial_joint_idx = std::size_t(-1)) const {
+                               std::size_t initial_joint_idx = std::size_t(-1),
+                               std::span<const double> extra_gain = {}) const {
         if (initial_joint_idx == std::size_t(-1))
             initial_joint_idx = n;
         const auto &trajectory = g.m_trajectory;
         const auto [first_probe, past_last_probe] = probes_between(start_idx, end_idx);
+        auto range_gain_at = [&](std::size_t point_idx) {
+            return uncovered_gain[point_idx] +
+                   (extra_gain.empty() ? 0.0 : extra_gain[point_idx - start_idx]);
+        };
         auto score_where_at_gain = [&](std::size_t point_idx) {
             if (g.m_probe_weight <= 0.0 || first_probe == past_last_probe)
                 return 0.0;
@@ -704,13 +710,13 @@ struct Greedy::LocalContext {
 
 std::vector<std::vector<std::size_t>>
 Greedy::refine_candidates(std::span<const std::size_t> kept, std::span<const double> range_weights,
-                          double range_scale, std::span<const double> segments) const {
+                          double range_scale) const {
     const std::size_t n = m_trajectory.size();
     const std::size_t b = kept.size();
     if (b < 3 || b >= n)
         return {};
 
-    LocalContext ctx(*this, kept, range_weights, range_scale, segments);
+    LocalContext ctx(*this, kept, range_weights, range_scale);
     std::vector<std::vector<std::size_t>> out;
     out.reserve(40);
     auto emit = [&](std::vector<std::size_t> cand) {
@@ -733,13 +739,32 @@ Greedy::refine_candidates(std::span<const std::size_t> kept, std::span<const dou
         const std::size_t a = kept[m - 1], cur = kept[m], c = kept[m + 1];
         if (c <= a + 2)
             continue;
-        for (auto e = m_offsets[cur]; e < m_offsets[cur + 1]; ++e)
-            --ctx.box_hits[m_point_boxes[e]];
-        const double cur_score = ctx.range_gain_at(cur) +
-                                 (ctx.seg_wa_score[m - 1] + ctx.seg_wa_score[m]) * m_probe_weight;
-        const auto scan = ctx.scan_interval(a, c, 0.0, cur_score, cur);
-        for (auto e = m_offsets[cur]; e < m_offsets[cur + 1]; ++e)
-            ++ctx.box_hits[m_point_boxes[e]];
+        std::vector<double> extra;
+        if (!ctx.sole_boxes[m].empty()) {
+            const std::size_t len = c - a;
+            std::vector<double> diff(len + 1, 0.0);
+            for (const auto box : ctx.sole_boxes[m]) {
+                const double w = ctx.live_box_weight[box];
+                for (auto r = m_box_run_offsets[box]; r < m_box_run_offsets[box + 1]; ++r) {
+                    const std::size_t lo = std::max<std::size_t>(m_box_runs[r].first, a);
+                    const std::size_t hi = std::min<std::size_t>(m_box_runs[r].last, c);
+                    if (lo < hi) {
+                        diff[lo - a] += w;
+                        diff[hi - a] -= w;
+                    }
+                }
+            }
+            extra.resize(len);
+            double acc = 0.0;
+            for (std::size_t k = 0; k < len; ++k) {
+                acc += diff[k];
+                extra[k] = acc > 0.0 ? acc : 0.0;
+            }
+        }
+        const double cur_range = ctx.uncovered_gain[cur] + (extra.empty() ? 0.0 : extra[cur - a]);
+        const double cur_score =
+            cur_range + (ctx.seg_wa_score[m - 1] + ctx.seg_wa_score[m]) * m_probe_weight;
+        const auto scan = ctx.scan_interval(a, c, 0.0, cur_score, cur, extra);
         if (scan.best_joint_idx != cur && scan.best_joint_gain > cur_score + kMinGain)
             shifts.push_back({scan.best_joint_gain - cur_score, m, scan.best_joint_idx});
     }
@@ -808,15 +833,14 @@ Greedy::refine_candidates(std::span<const std::size_t> kept, std::span<const dou
 
 Greedy::PointTradeOffers Greedy::point_trade_candidates(std::span<const std::size_t> kept,
                                                         std::span<const double> range_weights,
-                                                        double range_scale,
-                                                        std::span<const double> segments) const {
+                                                        double range_scale) const {
     PointTradeOffers offers;
     const std::size_t n = m_trajectory.size();
     const std::size_t b = kept.size();
     if (b < 2 || n < 3)
         return offers;
 
-    LocalContext ctx(*this, kept, range_weights, range_scale, segments);
+    LocalContext ctx(*this, kept, range_weights, range_scale);
     for (const std::size_t m : ctx.drop_candidates()) {
         std::vector<std::size_t> cand;
         cand.reserve(b - 1);

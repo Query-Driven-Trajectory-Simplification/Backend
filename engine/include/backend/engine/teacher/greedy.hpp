@@ -32,8 +32,7 @@ class Greedy {
     // F1 per box in boxes(i) order
     std::vector<std::vector<std::size_t>> refine_candidates(std::span<const std::size_t> kept,
                                                             std::span<const double> range_weights,
-                                                            double range_scale,
-                                                            std::span<const double> segments) const;
+                                                            double range_scale) const;
 
     struct PointTradeOffers {
         std::vector<std::vector<std::size_t>> drops; // (b - 1)-point sets
@@ -42,8 +41,7 @@ class Greedy {
     // Candidate 1-point drops and 1-point additions directly on a refined sorted kept set
     PointTradeOffers point_trade_candidates(std::span<const std::size_t> kept,
                                             std::span<const double> range_weights,
-                                            double range_scale,
-                                            std::span<const double> segments) const;
+                                            double range_scale) const;
 
   private:
     struct SegGeom {
@@ -57,7 +55,6 @@ class Greedy {
     double score_probe(std::size_t p, std::size_t from, std::size_t to, double near_sq,
                        double far_sq) const;
     std::pair<std::size_t, std::size_t> probes_between(std::size_t from, std::size_t to) const;
-    std::vector<double> build_arc(std::span<const double> segments) const;
     SegGeom eval_seg_geom(std::span<const double> arc, std::size_t from, std::size_t to,
                           double near_sq, double far_sq) const;
 
@@ -67,6 +64,21 @@ class Greedy {
         for (auto r = m_box_run_offsets[box]; r < m_box_run_offsets[box + 1]; ++r)
             for (auto k = m_box_runs[r].first; k < m_box_runs[r].last; ++k)
                 fn(static_cast<std::size_t>(k));
+    }
+    bool box_contains(std::size_t box, std::size_t j) const {
+        for (auto r = m_box_run_offsets[box]; r < m_box_run_offsets[box + 1]; ++r) {
+            if (j < m_box_runs[r].first)
+                return false;
+            if (j < m_box_runs[r].last)
+                return true;
+        }
+        return false;
+    }
+    void add_box_to_diff(std::size_t box, double weight, std::span<double> diff) const {
+        for (auto r = m_box_run_offsets[box]; r < m_box_run_offsets[box + 1]; ++r) {
+            diff[m_box_runs[r].first] += weight;
+            diff[m_box_runs[r].last] -= weight;
+        }
     }
     std::size_t box_count() const { return m_box_weight.size(); }
 
@@ -79,9 +91,7 @@ class Greedy {
     core::TrajectoryView m_trajectory;
     std::vector<std::uint32_t> m_box_run_offsets; // runs of each of i's boxes, CSR
     std::vector<Run> m_box_runs;
-    std::vector<double> m_box_weight;     // scaled J_T weight of each box
-    std::vector<std::uint64_t> m_offsets; // boxes of each point, CSR
-    std::vector<std::uint32_t> m_point_boxes;
+    std::vector<double> m_box_weight;           // scaled J_T weight of each box
     std::span<const Objective::Probe> m_probes; // i's where-at probes, sorted by time
     double m_probe_weight = 0;                  // scaled J_T weight of each probe
     double m_min_tolerance = 0, m_max_tolerance = 0;

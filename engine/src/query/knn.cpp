@@ -280,10 +280,10 @@ std::vector<std::pair<std::size_t, double>> continuous_knn(const core::Trajector
 } // namespace
 
 double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b) {
-    const double upper = discrete_frechet_distance(a, b);
-    if (!std::isfinite(upper))
-        return upper;
-    const double squared_upper = upper * upper;
+    const double squared_upper = squared_greedy_upper_bound(a, b);
+    if (!std::isfinite(squared_upper))
+        return std::numeric_limits<double>::infinity();
+    const double upper = std::sqrt(squared_upper);
     const double lower = std::sqrt(
         std::max({squared_endpoint_lower_bound(a, b), squared_box_extent_lower_bound(a, b),
                   squared_directed_hausdorff(a, b, squared_upper),

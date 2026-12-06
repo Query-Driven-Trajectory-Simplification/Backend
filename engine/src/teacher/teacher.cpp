@@ -637,8 +637,7 @@ class Refiner {
                     return;
                 auto &maker = maker_for(m_makers, m_objective, i, m_caps[i]);
                 const auto proposals = maker.greedy().refine_candidates(
-                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range),
-                    m_objective.segments(i));
+                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range));
                 offers[i] = score_best(i, proposals, kMinImprovement);
             });
             const double sweep_s = core::seconds_since(start);
@@ -712,8 +711,7 @@ class Refiner {
             core::parallel_for(n, [&](std::size_t i) {
                 auto &maker = maker_for(m_makers, m_objective, i, m_caps[i]);
                 const auto proposals = maker.greedy().point_trade_candidates(
-                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range),
-                    m_objective.segments(i));
+                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range));
                 if (!proposals.adds.empty())
                     buy[i] =
                         score_best(i, proposals.adds, -std::numeric_limits<double>::infinity());

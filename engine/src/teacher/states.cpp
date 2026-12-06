@@ -563,12 +563,20 @@ double KnnState::propose(std::size_t i, std::span<const double> distances) const
 }
 
 void KnnState::apply(std::size_t i, std::span<const double> distances) {
+    const std::size_t k = m_objective.workloads().k;
     for (std::size_t s = 0; s < m_watchers[i].size(); ++s) {
-        const auto &watcher = m_watchers[i][s];
-        m_distance[watcher.query][watcher.position] = distances[s];
-        m_hit_sum -= m_hits[watcher.query];
-        refresh(watcher.query);
-        m_hit_sum += m_hits[watcher.query];
+        const auto &[e, pos] = m_watchers[i][s];
+        const double d = distances[s];
+        if (m_distance[e][pos] == d)
+            continue;
+        m_distance[e][pos] = d;
+        const auto &rank = m_rank[e];
+        if (rank.size() > k && std::ranges::find(rank, pos) == rank.end() &&
+            !ranks_before(e, d, pos, rank[k]))
+            continue;
+        m_hit_sum -= m_hits[e];
+        refresh(e);
+        m_hit_sum += m_hits[e];
     }
 }
 

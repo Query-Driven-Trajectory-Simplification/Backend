@@ -1194,11 +1194,10 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
         const teacher::Greedy greedy(objective, i);
         const auto rw = objective.range_weights(i, {});
         const double rscale = objective.scale(teacher::Objective::Range);
-        const auto segs = objective.segments(i);
 
         // Endpoints-only: refine_candidates is empty, point_trade has no drops but can add
-        EXPECT_TRUE(greedy.refine_candidates(endpoints_kept, rw, rscale, segs).empty());
-        const auto ep_trades = greedy.point_trade_candidates(endpoints_kept, rw, rscale, segs);
+        EXPECT_TRUE(greedy.refine_candidates(endpoints_kept, rw, rscale).empty());
+        const auto ep_trades = greedy.point_trade_candidates(endpoints_kept, rw, rscale);
         EXPECT_TRUE(ep_trades.drops.empty());
         EXPECT_FALSE(ep_trades.adds.empty());
         for (const auto &cand : ep_trades.adds) {
@@ -1209,7 +1208,7 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
             EXPECT_EQ(std::ranges::adjacent_find(cand), cand.end());
         }
 
-        const auto refs = greedy.refine_candidates(mid_kept, rw, rscale, segs);
+        const auto refs = greedy.refine_candidates(mid_kept, rw, rscale);
         EXPECT_FALSE(refs.empty());
         for (const auto &cand : refs) {
             ASSERT_EQ(cand.size(), mid_kept.size());
@@ -1220,7 +1219,7 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
             EXPECT_FALSE(std::ranges::equal(cand, mid_kept));
         }
 
-        const auto trades = greedy.point_trade_candidates(mid_kept, rw, rscale, segs);
+        const auto trades = greedy.point_trade_candidates(mid_kept, rw, rscale);
         EXPECT_FALSE(trades.drops.empty());
         EXPECT_FALSE(trades.adds.empty());
         for (const auto &cand : trades.drops) {

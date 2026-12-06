@@ -46,10 +46,10 @@ class PreparedTrajectories {
 };
 
 // Upper bound on the continuous Fréchet distance between a trajectory and a simplification
-// keeping a subsequence of its points. Infinity if kept is not such a subsequence. segments:
-// the original's edge lengths, if already known
+// keeping a subsequence of its points. Infinity if kept is not such a subsequence. arc:
+// the original's cumulative arc lengths, if already known
 double simplification_bound(const core::TrajectoryView &original, const core::TrajectoryView &kept,
-                            std::span<const double> segments = {});
+                            std::span<const double> arc = {});
 
 // Whole-trajectory deviation summary along the arc-length alignment: worst-case L_inf bound
 // (identical to simplification_bound), arc-length-weighted RMS deviation, and arc-length-weighted
@@ -62,7 +62,7 @@ struct DeviationProfile {
 
 DeviationProfile simplification_profile(const core::TrajectoryView &original,
                                         const core::TrajectoryView &kept,
-                                        std::span<const double> segments, double min_shape_m,
+                                        std::span<const double> arc, double min_shape_m,
                                         double max_shape_m);
 
 inline constexpr std::size_t kTermCount = 6; // kNN, range, where-at, join, shape, margin
@@ -199,7 +199,8 @@ class Objective {
     // Where-at probes for trajectory i, sorted by timestamp t
     std::span<const Probe> probes(std::size_t i) const { return m_sorted_probes[i]; }
     double where_at_weight() const { return m_where_at_weight; }
-    std::span<const double> segments(std::size_t i) const { return m_segments[i]; }
+    // Cumulative arc lengths along original trajectory i (size == trajectory.size())
+    std::span<const double> arc(std::size_t i) const { return m_arc[i]; }
 
     bool match(const core::TrajectoryView &a, const core::TrajectoryView &b,
                std::size_t term = 0) const;
@@ -262,9 +263,9 @@ class Objective {
     std::vector<double> m_join_weight;          // per join term, 1 / (terms * (1 - floor))
 
     // Brackets and deviation bounds decide tests, coarse copies screen the rest
-    std::vector<PreparedTrajectory> m_coarse;    // per trajectory, RDP to about kCoarseM
-    std::vector<double> m_coarse_error;          // its simplification_bound; < 0: not used
-    std::vector<std::vector<double>> m_segments; // per trajectory, its edge lengths
+    std::vector<PreparedTrajectory> m_coarse; // per trajectory, RDP to about kCoarseM
+    std::vector<double> m_coarse_error;       // its simplification_bound; < 0: not used
+    std::vector<std::vector<double>> m_arc;   // per trajectory, cumulative arc lengths
 
     Terms m_floor{};
     Terms m_scale{};                          // weight / (weight sum * (1 - floor))

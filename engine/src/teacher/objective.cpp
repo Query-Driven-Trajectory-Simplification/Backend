@@ -127,18 +127,18 @@ double squared_directed_hausdorff(const core::TrajectoryView &a, const core::Tra
 // a subsequence of its points: each kept segment walks its original stretch at the same share
 // of arc length. Along each original edge the gap is convex, so its maximum is at a vertex
 double simplification_bound(const core::TrajectoryView &original, const core::TrajectoryView &kept,
-                            std::span<const double> segments) {
-    return simplification_profile(original, kept, segments, 0.0, 1.0).max_m;
+                            std::span<const double> arc) {
+    return simplification_profile(original, kept, arc, 0.0, 1.0).max_m;
 }
 
 DeviationProfile simplification_profile(const core::TrajectoryView &original,
                                         const core::TrajectoryView &kept,
-                                        std::span<const double> segments, double min_shape_m,
+                                        std::span<const double> arc, double min_shape_m,
                                         double max_shape_m) {
     const auto edge = [&](std::size_t j) {
-        return segments.empty() ? std::hypot(original.x[j + 1] - original.x[j],
-                                             original.y[j + 1] - original.y[j])
-                                : segments[j];
+        return arc.empty() ? std::hypot(original.x[j + 1] - original.x[j],
+                                        original.y[j + 1] - original.y[j])
+                           : arc[j + 1] - arc[j];
     };
     const std::size_t n = original.size();
     if (kept.size() < 2 || n < 2)
@@ -168,8 +168,12 @@ DeviationProfile simplification_profile(const core::TrajectoryView &original,
         if (end >= n)
             return {};
         double length = 0.0;
-        for (std::size_t j = at; j < end; ++j)
-            length += edge(j);
+        if (!arc.empty()) {
+            length = arc[end] - arc[at];
+        } else {
+            for (std::size_t j = at; j < end; ++j)
+                length += edge(j);
+        }
         double walked = 0.0;
         const double kx = kept.x[k], ky = kept.y[k];
         const double kdx = kept.x[k + 1] - kx, kdy = kept.y[k + 1] - ky;
@@ -177,7 +181,7 @@ DeviationProfile simplification_profile(const core::TrajectoryView &original,
         for (std::size_t j = at; j <= end; ++j) {
             const double w = j > at ? edge(j - 1) : 0.0;
             if (j > at)
-                walked += w;
+                walked = arc.empty() ? (walked + w) : (arc[j] - arc[at]);
             const double u = length > 0 ? walked / length : 0.0;
             const double dx = original.x[j] - (kx + u * kdx);
             const double dy = original.y[j] - (ky + u * kdy);
@@ -406,13 +410,13 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     for (std::size_t t = 0; t < m_truth.size(); ++t)
         with_truth[t / n] += m_truth[t] > 0;
 
-    m_segments.resize(n);
+    m_arc.resize(n);
     core::parallel_for(n, [&](std::size_t i) {
         const auto t = db.trajectory(i);
-        auto &edges = m_segments[i];
-        edges.resize(t.size() > 0 ? t.size() - 1 : 0);
-        for (std::size_t j = 0; j < edges.size(); ++j)
-            edges[j] = std::hypot(t.x[j + 1] - t.x[j], t.y[j + 1] - t.y[j]);
+        auto &arc = m_arc[i];
+        arc.resize(t.size(), 0.0);
+        for (std::size_t j = 0; j + 1 < t.size(); ++j)
+            arc[j + 1] = arc[j] + std::hypot(t.x[j + 1] - t.x[j], t.y[j + 1] - t.y[j]);
     });
 
     // Coarse copies, to pre-screen tests against originals
@@ -809,13 +813,13 @@ double Objective::knn_recall(const core::TrajectoryDb &compressed) const {
 }
 
 double Objective::deviation(std::size_t i, const core::TrajectoryView &candidate) const {
-    return simplification_bound(m_db.trajectory(i), candidate, m_segments[i]);
+    return simplification_bound(m_db.trajectory(i), candidate, m_arc[i]);
 }
 
 DeviationProfile Objective::deviation_profile(std::size_t i,
                                               const core::TrajectoryView &candidate) const {
-    return simplification_profile(m_db.trajectory(i), candidate, m_segments[i],
-                                  m_config.min_shape_m, m_config.max_shape_m);
+    return simplification_profile(m_db.trajectory(i), candidate, m_arc[i], m_config.min_shape_m,
+                                  m_config.max_shape_m);
 }
 
 double Objective::total(const KeptPointsPerTrajectory &kept) const { return total(metrics(kept)); }
