@@ -143,9 +143,7 @@ RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::
     full_arc_length = std::max(1.0, full_arc_length);
     double inverse_arc_length = 1 / full_arc_length;
 
-    RouteArc arc_info = {.metres_at = cumulative_arc_at_point, .inv_length = inverse_arc_length};
-
-    return arc_info;
+    return {.metres_at = std::move(cumulative_arc_at_point), .inv_length = inverse_arc_length};
 }
 
 WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,
