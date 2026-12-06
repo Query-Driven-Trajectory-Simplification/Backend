@@ -152,7 +152,7 @@ Config parse_config(const json &data) {
     validate_keys(data,
                   {"data_path", "export_results", "export_dir", "seed", "budget_shares",
                    "allocation_alphas", "algorithms", "split", "knn", "range", "where_at",
-                   "where_at_scoring", "join", "frechet", "teacher", "student"},
+                   "where_at_scoring", "join", "teacher", "student"},
                   "root");
     Config config;
 
@@ -188,12 +188,6 @@ Config parse_config(const json &data) {
     parse_join_config(config, data.value("join", json::object()));
     parse_teacher_config(config, data.value("teacher", json::object()));
     parse_student_config(config, data.value("student", json::object()));
-    // One distance for every Fréchet-based query, so both sides of each comparison agree
-    if (data.contains("frechet")) {
-        const auto variant = parse_enum<query::FrechetVariant>(data["frechet"]);
-        config.knn.frechet = variant;
-        config.join.frechet = variant;
-    }
 
     return config;
 }
@@ -251,7 +245,6 @@ teacher::WorkloadConfig teacher_workload_config(const Config &config) {
     return {.k = config.knn.k,
             .join_eps_m = config.join.eps_m,
             .extra_join_eps_m = teacher_extra_join_eps_m(config),
-            .frechet = config.join.frechet,
             .range = range,
             .where_at = config.where_at};
 }

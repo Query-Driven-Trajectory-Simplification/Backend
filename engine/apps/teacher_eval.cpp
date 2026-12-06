@@ -51,7 +51,6 @@ constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 // Between the training thresholds, so the teacher never saw them
 constexpr std::array kEvalEps{75.0, 125.0, 175.0};
 constexpr double kRdpAlpha = 0.25; // RDP_a025
-constexpr std::array kPartnerLambdas{0.5, 1.0};
 // Unset options keep the config's value; arms default to all teacher arms
 struct Args {
     std::filesystem::path config = "engine/configs/geolife.json";
@@ -156,66 +155,6 @@ pipeline::Config effective_config(const Args &args) {
     return config;
 }
 
-// Interior points shared in proportion to w, capped at each trajectory's interior, the rest by
-// largest remainder. Budgets include the endpoints
-std::vector<std::size_t> weighted_budgets(const core::TrajectoryDb &db,
-                                          const std::vector<double> &weights,
-                                          std::size_t interior_total) {
-    const std::size_t n = db.size();
-    std::vector<std::size_t> cap(n), interior(n, 0);
-    for (std::size_t i = 0; i < n; ++i)
-        cap[i] = db.trajectory(i).size() >= 2 ? db.trajectory(i).size() - 2 : 0;
-    std::vector<char> open(n, 1);
-    std::size_t left = interior_total;
-    while (left > 0) {
-        double weight_sum = 0;
-        for (std::size_t i = 0; i < n; ++i)
-            if (open[i])
-                weight_sum += weights[i];
-        if (weight_sum <= 0)
-            break;
-        std::vector<double> frac(n, 0);
-        std::size_t given = 0;
-        bool capped = false;
-        for (std::size_t i = 0; i < n; ++i) {
-            if (!open[i])
-                continue;
-            const double want = static_cast<double>(left) * weights[i] / weight_sum;
-            auto add = static_cast<std::size_t>(want);
-            if (interior[i] + add >= cap[i]) {
-                add = cap[i] - interior[i];
-                open[i] = 0;
-                capped = true;
-            } else {
-                frac[i] = want - static_cast<double>(add);
-            }
-            interior[i] += add;
-            given += add;
-        }
-        left -= given;
-        if (capped)
-            continue;
-        std::vector<std::size_t> idx;
-        for (std::size_t i = 0; i < n; ++i)
-            if (open[i])
-                idx.push_back(i);
-        std::ranges::sort(idx, [&](auto a, auto b) {
-            return frac[a] > frac[b] || (frac[a] == frac[b] && a < b);
-        });
-        for (std::size_t k = 0; k < idx.size() && left > 0; ++k) {
-            ++interior[idx[k]];
-            --left;
-            if (interior[idx[k]] == cap[idx[k]])
-                open[idx[k]] = 0;
-        }
-        if (given == 0 && idx.empty())
-            break;
-    }
-    for (std::size_t i = 0; i < n; ++i)
-        interior[i] += std::min<std::size_t>(2, db.trajectory(i).size());
-    return interior;
-}
-
 KeptPointsPerTrajectory select(const core::TrajectoryDb &db, selection::AlgorithmType algorithm,
                                const std::vector<std::size_t> &budgets) {
     KeptPointsPerTrajectory kept(db.size());
@@ -241,14 +180,8 @@ void release_free_memory() {
 #endif
 }
 
-// PARTNER: RDP with weight 1 + lambda for trajectories that have a join partner
-std::vector<Arm> baseline_arms(const core::TrajectoryDb &db,
-                               const std::vector<teacher::JoinPair> &pairs,
-                               std::span<const double> shares) {
+std::vector<Arm> baseline_arms(const core::TrajectoryDb &db, std::span<const double> shares) {
     using selection::AlgorithmType;
-    std::vector<char> partnered(db.size(), 0);
-    for (const auto &pair : pairs)
-        partnered[pair.i] = partnered[pair.j] = 1;
     std::vector<Arm> arms;
     for (const double share : shares) {
         const auto budget = allocation::total_budget(db, share);
@@ -282,16 +215,6 @@ std::vector<Arm> baseline_arms(const core::TrajectoryDb &db,
             {"BU_PED_a1", share, select(db, AlgorithmType::BOTTOM_UP_PED, proportional), {}});
         arms.push_back(
             {"BU_DAD_a1", share, select(db, AlgorithmType::BOTTOM_UP_DAD, proportional), {}});
-        for (const double lambda : kPartnerLambdas) {
-            std::vector<double> weights(db.size());
-            for (std::size_t i = 0; i < db.size(); ++i)
-                weights[i] = 1.0 + (partnered[i] ? lambda : 0.0);
-            arms.push_back({std::format("PARTNER_l{:g}", lambda),
-                            share,
-                            select(db, AlgorithmType::RDP,
-                                   weighted_budgets(db, weights, budget - 2 * db.size())),
-                            {}});
-        }
     }
     return arms;
 }
@@ -728,7 +651,6 @@ int main(int argc, char **argv) try {
                                         : 0;
         if (outside > 0)
             teacher::add_ranked_neighbours(db, workloads, outside, seed, cache_dir);
-        const auto pairs = workloads.positives;
         std::optional<teacher::Teacher> model;
         model.emplace(db, std::move(workloads), pipeline::teacher_objective_config(config), seed);
         timings << std::format("{},teacher_setup,{:.2f}\n", seed, core::seconds_since(start));
@@ -742,7 +664,7 @@ int main(int argc, char **argv) try {
                                    core::seconds_since(start));
         }
         if (args.baselines) {
-            for (auto &arm : baseline_arms(db, pairs, config.budget_shares))
+            for (auto &arm : baseline_arms(db, config.budget_shares))
                 arms.push_back(std::move(arm));
             for (const double share : config.budget_shares)
                 for (auto &arm : model->single_recipes(allocation::total_budget(db, share)))
@@ -783,12 +705,8 @@ int main(int argc, char **argv) try {
         // Held-out joins at other thresholds: does the join gain hold beyond the ones trained on?
         std::vector<query::JoinWorkload> other_joins;
         for (const double eps : args.eval_eps) {
-            other_joins.push_back(
-                query::generate_join_queries(db, pool,
-                                             {.query_count = config.join.query_count,
-                                              .eps_m = eps,
-                                              .frechet = config.join.frechet},
-                                             seed));
+            other_joins.push_back(query::generate_join_queries(
+                db, pool, {.query_count = config.join.query_count, .eps_m = eps}, seed));
         }
         timings << std::format("{},test_workloads,{:.2f}\n", seed, core::seconds_since(start));
 
@@ -853,8 +771,7 @@ int main(int argc, char **argv) try {
                                          normalized.knn);
                 knn_check.flush();
             }
-            if (args.diagnose && (teacher::is_arm(arm.name) || arm.name == "RDP_a0" ||
-                                  arm.name.starts_with("PARTNER")))
+            if (args.diagnose && (teacher::is_arm(arm.name) || arm.name == "RDP_a0"))
                 diagnose(diagnostics, knn_diagnostics, seed, arm, db, compressed, test);
             if (rr_suites) {
                 const auto seg = evaluate_seg_range(compressed, rr_suites->seg1k);

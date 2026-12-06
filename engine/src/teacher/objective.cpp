@@ -454,16 +454,14 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     for (std::size_t i = 0; i < n; ++i)
         m_coarse.emplace_back(db.trajectory(i), std::vector<std::size_t>{});
     m_coarse_error.assign(n, -1.0);
-    if (m_workloads.frechet == query::FrechetVariant::Continuous)
-        core::parallel_for(n, [&](std::size_t i) {
-            const auto original = db.trajectory(i);
-            if (const auto kept = coarse_copy(original, kCoarseM)) {
-                m_coarse[i].assign(original, *kept);
-                m_coarse_error[i] = simplification_bound(original, m_coarse[i].view());
-            }
-        });
+    core::parallel_for(n, [&](std::size_t i) {
+        const auto original = db.trajectory(i);
+        if (const auto kept = coarse_copy(original, kCoarseM)) {
+            m_coarse[i].assign(original, *kept);
+            m_coarse_error[i] = simplification_bound(original, m_coarse[i].view());
+        }
+    });
 
-    m_certify = m_workloads.frechet == query::FrechetVariant::Continuous;
     bracket_pairs();
 
     // Floors: endpoints only, partners included, like the J4 floor. Each join term has its own,
@@ -500,8 +498,6 @@ void Objective::bracket_pairs() {
     // continuous one from above (exact below the largest threshold), Hausdorff from below
     m_pair_lower.assign(m_pair_i.size(), 0.0);
     m_pair_upper.assign(m_pair_i.size(), std::numeric_limits<double>::infinity());
-    if (!m_certify)
-        return;
     std::vector<std::uint32_t> order(m_pair_i.size());
     std::iota(order.begin(), order.end(), 0u);
     std::ranges::sort(order, [&](std::uint32_t a, std::uint32_t b) {
@@ -544,13 +540,11 @@ std::optional<bool> Objective::certify(double lower, double upper, double deviat
 
 bool Objective::held_out_match(std::size_t i, const JoinLink &link,
                                const core::TrajectoryView &candidate, double &own_error) const {
-    if (m_certify) {
-        if (own_error < 0)
-            own_error = deviation(i, candidate);
-        if (const auto known = certify(m_pair_lower[link.pair], m_pair_upper[link.pair], own_error,
-                                       m_eps[link.term]))
-            return *known;
-    }
+    if (own_error < 0)
+        own_error = deviation(i, candidate);
+    if (const auto known = certify(m_pair_lower[link.pair], m_pair_upper[link.pair], own_error,
+                                   m_eps[link.term]))
+        return *known;
     return original_within(link.other, candidate, m_eps[link.term]);
 }
 
@@ -568,12 +562,12 @@ bool Objective::original_within(std::size_t j, const core::TrajectoryView &candi
                                               (radius + error) * (1.0 + kCertificateMargin)))
             return false;
     }
-    return query::frechet_within(m_db.trajectory(j), candidate, radius, m_workloads.frechet);
+    return query::continuous_frechet_within(m_db.trajectory(j), candidate, radius);
 }
 
 bool Objective::match(const core::TrajectoryView &a, const core::TrajectoryView &b,
                       std::size_t term) const {
-    return query::frechet_within(a, b, m_eps[term], m_workloads.frechet);
+    return query::continuous_frechet_within(a, b, m_eps[term]);
 }
 
 Objective::Terms Objective::raw_separable(std::size_t i, const core::TrajectoryView &candidate,
@@ -754,8 +748,7 @@ double Objective::independent_value(const IndependentScore &score, double beat) 
         if (value() + per_hit * static_cast<double>(left) < beat - kBoundSlack)
             break;
         --left;
-        const auto known =
-            m_certify ? certify(m.lower, m.upper, score.deviation, m.cutoff) : std::nullopt;
+        const auto known = certify(m.lower, m.upper, score.deviation, m.cutoff);
         if (known ? *known : original_within(m.query, score.candidate, m.cutoff))
             knn += m_knn_weight;
     }
@@ -763,8 +756,7 @@ double Objective::independent_value(const IndependentScore &score, double beat) 
         if (value() + per_hit * static_cast<double>(left) < beat - kBoundSlack)
             break;
         --left;
-        const auto known =
-            m_certify ? certify(m.lower, m.upper, score.deviation, m.cutoff) : std::nullopt;
+        const auto known = certify(m.lower, m.upper, score.deviation, m.cutoff);
         // Award +m_knn_weight when outsider stays outside the k-th distance (no invasion)
         if (!(known ? *known : original_within(m.query, score.candidate, m.cutoff)))
             knn += m_knn_weight;
@@ -839,8 +831,7 @@ double Objective::knn_recall(const core::TrajectoryDb &compressed) const {
         const auto &entry = m_workloads.knn[e];
         if (!entry.valid)
             return;
-        auto found = query::knn(compressed, m_db.trajectory(e), std::min(k + 1, m_db.size()),
-                                m_workloads.frechet);
+        auto found = query::knn(compressed, m_db.trajectory(e), std::min(k + 1, m_db.size()));
         std::erase(found, e);
         found.resize(std::min(found.size(), k));
         for (const auto i : entry.top)
@@ -1159,9 +1150,8 @@ KnnState::KnnState(const Objective &objective, const KeptPointsPerTrajectory &st
         distance.assign(list.size(), unknown);
         const auto query = db.trajectory(e);
         const std::size_t count = std::min(watch + 1, n);
-        // Either variant: the search's own distances, as knn_distance gives them
-        for (const auto &[j, d] :
-             query::knn_with_distances(compressed, query, count, workloads.frechet)) {
+        // The search's own distances, as knn_distance gives them
+        for (const auto &[j, d] : query::knn_with_distances(compressed, query, count)) {
             if (j == e)
                 continue;
             const auto at = std::ranges::find(list, j);
@@ -1174,7 +1164,7 @@ KnnState::KnnState(const Objective &objective, const KeptPointsPerTrajectory &st
         }
         for (std::size_t p = 0; p < list.size(); ++p)
             if (distance[p] == unknown)
-                distance[p] = query::knn_distance(query, views[list[p]], workloads.frechet);
+                distance[p] = query::knn_distance(query, views[list[p]]);
     });
     for (std::size_t e = 0; e < n; ++e) {
         m_valid += workloads.knn[e].valid;
@@ -1195,8 +1185,7 @@ std::vector<double> KnnState::distances(std::size_t i, const core::TrajectoryVie
     const auto &watchers = m_watchers[i];
     std::vector<double> result(watchers.size());
     auto one = [&](std::size_t s) {
-        result[s] = query::knn_distance(m_objective.db().trajectory(watchers[s].query), candidate,
-                                        m_objective.workloads().frechet);
+        result[s] = query::knn_distance(m_objective.db().trajectory(watchers[s].query), candidate);
     };
     if (parallel)
         core::parallel_for(watchers.size(), one);
@@ -1312,8 +1301,7 @@ void KnnState::watch(std::span<const std::vector<core::TrajectoryView>> versions
             for (const auto &version : versions[i])
                 if (m_objective.original_within(e, version, radius[e])) {
                     added[i].push_back({static_cast<std::uint32_t>(e),
-                                        query::knn_distance(db.trajectory(e), state[i],
-                                                            m_objective.workloads().frechet)});
+                                        query::knn_distance(db.trajectory(e), state[i])});
                     break;
                 }
         }
@@ -1340,7 +1328,6 @@ double KnnState::propose_bounded(std::size_t traj_idx, const core::TrajectoryVie
     if (watchers.empty() || m_valid == 0 || m_objective.scale(Objective::Knn) <= 0.0)
         return 0.0;
     const std::size_t k = m_objective.workloads().k;
-    const bool continuous = m_objective.workloads().frechet == query::FrechetVariant::Continuous;
     constexpr double ranking_margin_m = 2.5 * kKnnDistanceError;
     const bool prune = std::isfinite(gain_to_beat);
     long max_hit_gain = 0;
@@ -1374,13 +1361,11 @@ double KnnState::propose_bounded(std::size_t traj_idx, const core::TrajectoryVie
             const double outside_cutoff_m = competitor_cutoff_m + ranking_margin_m;
             // The stored distance is rounded up to the ranking grid.
             const double current_distance_m = m_distance[query_idx][position];
-            if (continuous && inside_cutoff_m > 0 &&
-                current_distance_m + max_distance_change_m <=
-                    inside_cutoff_m * (1.0 - kCertificateMargin))
+            if (inside_cutoff_m > 0 && current_distance_m + max_distance_change_m <=
+                                           inside_cutoff_m * (1.0 - kCertificateMargin))
                 candidate_hits = hits_if_inside;
-            else if (continuous &&
-                     current_distance_m - 2.0 * kKnnDistanceError - max_distance_change_m >
-                         outside_cutoff_m * (1.0 + kCertificateMargin))
+            else if (current_distance_m - 2.0 * kKnnDistanceError - max_distance_change_m >
+                     outside_cutoff_m * (1.0 + kCertificateMargin))
                 candidate_hits = hits_if_outside;
             else if (inside_cutoff_m > 0 &&
                      m_objective.original_within(query_idx, candidate, inside_cutoff_m))
@@ -1390,8 +1375,7 @@ double KnnState::propose_bounded(std::size_t traj_idx, const core::TrajectoryVie
             else
                 candidate_hits =
                     hits(query_idx, position,
-                         query::knn_distance(m_objective.db().trajectory(query_idx), candidate,
-                                             m_objective.workloads().frechet));
+                         query::knn_distance(m_objective.db().trajectory(query_idx), candidate));
         }
         const long query_hit_gain = static_cast<long>(candidate_hits) - current_hits;
         total_hit_gain += query_hit_gain;

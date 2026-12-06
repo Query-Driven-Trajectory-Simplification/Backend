@@ -46,8 +46,7 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
         const auto &entry = workload.entries[i];
         const auto query = workload.queries.trajectory(entry.query_index);
         for (const auto j : entry.candidates) {
-            if (query::frechet_within(query, compressed.trajectory(j), workload.eps_m,
-                                      workload.frechet))
+            if (query::continuous_frechet_within(query, compressed.trajectory(j), workload.eps_m))
                 matched[i].push_back(j);
         }
     });

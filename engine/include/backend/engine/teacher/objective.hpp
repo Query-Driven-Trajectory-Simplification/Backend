@@ -261,9 +261,7 @@ class Objective {
     std::vector<double> m_join_floor;           // per join term, macro F1 with endpoints only
     std::vector<double> m_join_weight;          // per join term, 1 / (terms * (1 - floor))
 
-    // Continuous Fréchet only: brackets and deviation bounds decide tests, coarse copies screen
-    // the rest
-    bool m_certify = false;
+    // Brackets and deviation bounds decide tests, coarse copies screen the rest
     std::vector<PreparedTrajectory> m_coarse;    // per trajectory, RDP to about kCoarseM
     std::vector<double> m_coarse_error;          // its simplification_bound; < 0: not used
     std::vector<std::vector<double>> m_segments; // per trajectory, its edge lengths

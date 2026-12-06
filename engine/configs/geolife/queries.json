@@ -1,5 +1,4 @@
 {
-    "frechet": "Continuous",
     "knn": {
         "k": 10,
         "query_count": 0

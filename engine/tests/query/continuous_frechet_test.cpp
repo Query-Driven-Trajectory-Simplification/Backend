@@ -131,8 +131,7 @@ TEST(ContinuousFrechet, KnnMatchesBruteForce) {
                                                                 db.trajectory(i), 0.0, 1e7),
                              i);
         std::sort(all.begin(), all.end());
-        const auto got =
-            query::knn(db, queries.trajectory(q), 5, query::FrechetVariant::Continuous);
+        const auto got = query::knn(db, queries.trajectory(q), 5);
         ASSERT_EQ(got.size(), 5u);
         // Distances are exact to 1 mm, so compare the distance of each rank
         for (std::size_t r = 0; r < 5; ++r) {
@@ -148,7 +147,7 @@ TEST(ContinuousFrechet, KnnOrdersEqualDistancesByIndex) {
     const Line line{{0, 10}, {500, 10}, {1000, 10}};
     const auto db = make_db({line, {{0, 50}, {1000, 50}}, line, {{0, 2}, {1000, 2}}, line});
     const auto query = make_db({{{0, 0}, {1000, 0}}});
-    const auto got = query::knn(db, query.trajectory(0), 4, query::FrechetVariant::Continuous);
+    const auto got = query::knn(db, query.trajectory(0), 4);
     EXPECT_EQ(got, (std::vector<std::size_t>{3, 0, 2, 4}));
 }
 
@@ -163,8 +162,7 @@ TEST(ContinuousFrechet, KnnMatchesBruteForceOnDenseTrajectories) {
             all.push_back(query::continuous_frechet_distance(queries.trajectory(q),
                                                              db.trajectory(i), 0.0, 1e7));
         std::ranges::sort(all);
-        const auto got =
-            query::knn(db, queries.trajectory(q), 7, query::FrechetVariant::Continuous);
+        const auto got = query::knn(db, queries.trajectory(q), 7);
         ASSERT_EQ(got.size(), 7u);
         for (std::size_t r = 0; r < got.size(); ++r)
             EXPECT_NEAR(query::continuous_frechet_distance(queries.trajectory(q),
@@ -178,8 +176,7 @@ TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
     const auto db = make_db(random_lines(rng, 60, 8));
     const auto pool = make_db(random_lines(rng, 20, 8));
     const double eps = 150.0;
-    const auto workload = query::generate_join_queries(
-        db, pool, {.query_count = 0, .eps_m = eps, .frechet = query::FrechetVariant::Continuous});
+    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0, .eps_m = eps});
     std::size_t expected = 0, got = 0;
     for (std::size_t i = 0; i < pool.size(); ++i) {
         got += workload.entries[i].reference.size();
@@ -194,8 +191,7 @@ TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
 
 TEST(ContinuousFrechet, KnnFindsAnExactMatchFarFromTheOrigin) {
     const auto db = make_db({{{-10000.123, 12345.678}, {0.01, 0.02}}});
-    EXPECT_EQ(query::knn(db, db.trajectory(0), 1, query::FrechetVariant::Continuous),
-              (std::vector<std::size_t>{0}));
+    EXPECT_EQ(query::knn(db, db.trajectory(0), 1), (std::vector<std::size_t>{0}));
 }
 
 TEST(ContinuousFrechet, KnnTiesFromDifferentGeometriesAreConsistentAcrossK) {
@@ -206,9 +202,8 @@ TEST(ContinuousFrechet, KnnTiesFromDifferentGeometriesAreConsistentAcrossK) {
     for (const auto &[lines, first] : {std::pair{std::vector<Line>{tent, parallel}, 0u},
                                        std::pair{std::vector<Line>{parallel, tent}, 0u}}) {
         const auto db = make_db(lines);
-        const auto k = query::FrechetVariant::Continuous;
-        EXPECT_EQ(query::knn(db, query.trajectory(0), 1, k), (std::vector<std::size_t>{first}));
-        EXPECT_EQ(query::knn(db, query.trajectory(0), 2, k), (std::vector<std::size_t>{0, 1}));
+        EXPECT_EQ(query::knn(db, query.trajectory(0), 1), (std::vector<std::size_t>{first}));
+        EXPECT_EQ(query::knn(db, query.trajectory(0), 2), (std::vector<std::size_t>{0, 1}));
     }
 }
 
@@ -242,8 +237,6 @@ TEST(ContinuousFrechet, KnnDistanceUsesTheSameGridUnderDifferentSampling) {
     const RawLine b({{0, 0}, {8.0015, 0}, {2, 0}, {10, 0}});
     EXPECT_DOUBLE_EQ(query::knn_distance(line.view(), a.view()),
                      query::knn_distance(line.view(), b.view()));
-    EXPECT_DOUBLE_EQ(query::knn_distance(line.view(), a.view(), query::FrechetVariant::Discrete),
-                     query::frechet_distance(line.view(), a.view()));
 }
 
 TEST(ContinuousFrechet, KnnNearTiePrefixesMatchIndependentCachedDistancesForEveryK) {
@@ -346,7 +339,7 @@ TEST(ContinuousFrechet, AgreesWithDiscreteDistanceOnDenselySubdividedLines) {
     for (std::size_t a = 0; a + 1 < lines.size(); a += 2) {
         const double c = continuous(sparse_db, a, a + 1);
         const double d =
-            query::frechet_distance(dense_db.trajectory(a), dense_db.trajectory(a + 1));
+            query::discrete_frechet_distance(dense_db.trajectory(a), dense_db.trajectory(a + 1));
         EXPECT_LE(c, d + 2e-3);
         EXPECT_GE(c, d - step - 1e-2);
     }
@@ -365,11 +358,8 @@ TEST(FrechetBounds, BoxPruningMatchesUnboundedViewsIncludingThresholdTolerance) 
             unbounded_b.bbox = {};
             const double bound = std::sqrt(query::squared_box_extent_lower_bound(a, b));
             for (const auto eps : {0.0, 0.5, 1.0, 50.0, 100.0, bound, bound * (1 - 1e-13)}) {
-                for (const auto variant :
-                     {query::FrechetVariant::Discrete, query::FrechetVariant::Continuous}) {
-                    EXPECT_EQ(query::frechet_within(a, b, eps, variant),
-                              query::frechet_within(unbounded_a, unbounded_b, eps, variant));
-                }
+                EXPECT_EQ(query::continuous_frechet_within(a, b, eps),
+                          query::continuous_frechet_within(unbounded_a, unbounded_b, eps));
             }
         }
     }

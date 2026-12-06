@@ -23,6 +23,8 @@ namespace {
 // Bump when the layout or workload generation changes. V6 uses fixed-grid continuous kNN.
 constexpr std::uint64_t kMagicV6 = 0x5431'4341'4348'4536ull;
 constexpr std::uint64_t kMagicRanked = 0x5431'5241'4e4b'4432ull;
+// Kept in the cache header so existing V6 / ranked caches remain readable without rebuilding.
+constexpr std::uint8_t kCacheContinuous = 1;
 constexpr std::uint64_t kFnvOffsetBasis = 14695981039346656037ull;
 constexpr std::uint64_t kFnvPrime = 1099511628211ull;
 
@@ -66,13 +68,13 @@ std::vector<KnnEntry> build_knn(const core::TrajectoryDb &db, const WorkloadConf
     std::vector<KnnEntry> result(db.size());
     core::parallel_for(db.size(), [&](std::size_t e) {
         const auto query = db.trajectory(e);
-        auto neighbours = query::knn(db, query, config.k + 2, config.frechet);
+        auto neighbours = query::knn(db, query, config.k + 2);
         std::erase(neighbours, e);
         auto &entry = result[e];
         if (neighbours.size() < config.k + 1)
             return;
         entry.cutoff =
-            query::frechet_distance(query, db.trajectory(neighbours[config.k]), config.frechet);
+            query::continuous_frechet_distance(query, db.trajectory(neighbours[config.k]));
         entry.top.assign(neighbours.begin(),
                          neighbours.begin() + static_cast<std::ptrdiff_t>(config.k));
         entry.valid = std::isfinite(entry.cutoff);
@@ -84,8 +86,8 @@ std::vector<KnnEntry> build_knn(const core::TrajectoryDb &db, const WorkloadConf
 
 // Endpoint-compatible original pairs at eps_m, split into true matches and potential false
 // positives
-void collect_pairs(const core::TrajectoryDb &db, double eps_m, query::FrechetVariant frechet,
-                   std::vector<JoinPair> &positives, std::vector<JoinPair> &negatives) {
+void collect_pairs(const core::TrajectoryDb &db, double eps_m, std::vector<JoinPair> &positives,
+                   std::vector<JoinPair> &negatives) {
     if (!std::isfinite(eps_m) || eps_m <= 0.0)
         throw std::invalid_argument("teacher workloads: eps_m must be finite and positive");
     const std::size_t n = db.size();
@@ -97,7 +99,7 @@ void collect_pairs(const core::TrajectoryDb &db, double eps_m, query::FrechetVar
             if (query::endpoint_lower_bound(a, b) > eps_m)
                 continue;
             const JoinPair pair{static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)};
-            if (query::frechet_within(a, b, eps_m, frechet))
+            if (query::continuous_frechet_within(a, b, eps_m))
                 pos[i].push_back(pair);
             else
                 neg[i].push_back(pair);
@@ -139,7 +141,7 @@ void save(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t d
         put(out, db_fingerprint);
         put<std::uint64_t>(out, workloads.k);
         put(out, workloads.join_eps_m);
-        put<std::uint8_t>(out, static_cast<std::uint8_t>(workloads.frechet));
+        put<std::uint8_t>(out, kCacheContinuous);
         put<std::uint64_t>(out, workloads.knn.size());
         for (const auto &entry : workloads.knn) {
             put<std::uint8_t>(out, entry.valid);
@@ -165,8 +167,8 @@ bool load(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t d
         return false;
     const auto k = get<std::uint64_t>(in);
     const auto eps = get<double>(in);
-    const auto variant = static_cast<query::FrechetVariant>(get<std::uint8_t>(in));
-    if (k != config.k || eps != config.join_eps_m || variant != config.frechet)
+    const auto variant = get<std::uint8_t>(in);
+    if (k != config.k || eps != config.join_eps_m || variant != kCacheContinuous)
         return false;
     workloads.knn.resize(get<std::uint64_t>(in));
     for (auto &entry : workloads.knn) {
@@ -195,7 +197,6 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
     TeacherWorkloads workloads;
     workloads.k = config.k;
     workloads.join_eps_m = config.join_eps_m;
-    workloads.frechet = config.frechet;
     const auto db_fingerprint = fingerprint(db);
     const auto file = cache_dir / std::format("teacher_cache_seed{}.bin", seed);
 
@@ -208,8 +209,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
         workloads.knn = build_knn(db, config);
         std::cout << std::format("teacher: kNN {:.1f} s\n", core::seconds_since(start));
         start = std::chrono::steady_clock::now();
-        collect_pairs(db, config.join_eps_m, config.frechet, workloads.positives,
-                      workloads.negatives);
+        collect_pairs(db, config.join_eps_m, workloads.positives, workloads.negatives);
         std::cout << std::format("teacher: self-join pairs {:.1f} s\n", core::seconds_since(start));
         save(file, seed, db_fingerprint, workloads);
         std::cout << "teacher: cache saved to " << file.string() << '\n';
@@ -220,7 +220,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
         query::generate_where_at_queries(db, config.where_at, seed + kWhereAtSeedOffset);
     for (const double eps : config.extra_join_eps_m) {
         ExtraJoin extra{.eps_m = eps, .positives = {}, .negatives = {}};
-        collect_pairs(db, eps, config.frechet, extra.positives, extra.negatives);
+        collect_pairs(db, eps, extra.positives, extra.negatives);
         std::cout << std::format("teacher: extra join at {} m, {} pairs, {} negatives\n", eps,
                                  extra.positives.size(), extra.negatives.size());
         workloads.extra_joins.push_back(std::move(extra));
@@ -248,7 +248,7 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
         std::ifstream in(file, std::ios::binary);
         if (in && get<std::uint64_t>(in) == kMagicRanked && get<std::uint64_t>(in) == seed &&
             get<std::uint64_t>(in) == db_fingerprint && get<std::uint64_t>(in) == want &&
-            get<std::uint8_t>(in) == static_cast<std::uint8_t>(workloads.frechet)) {
+            get<std::uint8_t>(in) == kCacheContinuous) {
             ranked.resize(get<std::uint64_t>(in));
             for (auto &list : ranked) {
                 list.resize(get<std::uint64_t>(in));
@@ -282,8 +282,7 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
             return std::nullopt;
         };
         // The search's own distances, on the ranking's millimetre grid: no Fréchet recomputed
-        for (const auto &[j, distance] :
-             query::knn_with_distances(db, query, want + 1, workloads.frechet, known))
+        for (const auto &[j, distance] : query::knn_with_distances(db, query, want + 1, known))
             if (j != e && ranked[e].size() < want)
                 ranked[e].push_back({static_cast<std::uint32_t>(j), distance});
         done[e].store(true, std::memory_order_release);
@@ -299,7 +298,7 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
         put(out, seed);
         put(out, db_fingerprint);
         put<std::uint64_t>(out, want);
-        put<std::uint8_t>(out, static_cast<std::uint8_t>(workloads.frechet));
+        put<std::uint8_t>(out, kCacheContinuous);
         put<std::uint64_t>(out, ranked.size());
         for (const auto &list : ranked) {
             put<std::uint64_t>(out, list.size());

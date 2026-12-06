@@ -143,7 +143,7 @@ TEST(Config, RejectsUnknownKeysAndNestedSeeds) {
 TEST(Config, IncludesMergeTopLevelKeys) {
     const auto dir = std::filesystem::temp_directory_path() / "config_include";
     std::filesystem::create_directories(dir / "parts");
-    std::ofstream(dir / "parts" / "queries.json") << R"({"knn": {"k": 3}, "frechet": "Discrete"})";
+    std::ofstream(dir / "parts" / "queries.json") << R"({"knn": {"k": 3}})";
     std::ofstream(dir / "parts" / "student.json") << R"({"student": {"rb_passes": 4}})";
     std::ofstream(dir / "main.json") << R"({
         "data_path": "d", "seed": 7,
@@ -152,7 +152,6 @@ TEST(Config, IncludesMergeTopLevelKeys) {
     const auto config = pipeline::load_config(dir / "main.json");
     EXPECT_EQ(config.seed, 7u);
     EXPECT_EQ(config.knn.k, 3);
-    EXPECT_EQ(config.knn.frechet, query::FrechetVariant::Discrete);
     EXPECT_EQ(config.student.rb_passes, 4);
 }
 
@@ -214,20 +213,6 @@ TEST(Config, ReadsAllocationAlphas) {
 TEST(Config, RejectsEmptyAllocationAlphas) {
     EXPECT_THROW(pipeline::load_config(write_config(
                      "no_alphas.json", R"({"data_path": "d", "allocation_alphas": []})")),
-                 std::invalid_argument);
-}
-
-TEST(Config, FrechetVariantAppliesToEveryFrechetQuery) {
-    const auto config = pipeline::load_config(
-        write_config("frechet.json", R"({"data_path": "d", "frechet": "Discrete"})"));
-    EXPECT_EQ(config.knn.frechet, query::FrechetVariant::Discrete);
-    EXPECT_EQ(config.join.frechet, query::FrechetVariant::Discrete);
-    const auto defaults =
-        pipeline::load_config(write_config("frechet_default.json", R"({"data_path": "d"})"));
-    EXPECT_EQ(defaults.knn.frechet, query::FrechetVariant::Continuous);
-    EXPECT_EQ(defaults.join.frechet, query::FrechetVariant::Continuous);
-    EXPECT_THROW(pipeline::load_config(
-                     write_config("frechet_bad.json", R"({"data_path": "d", "frechet": "Weak"})")),
                  std::invalid_argument);
 }
 

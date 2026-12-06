@@ -195,18 +195,9 @@ double continuous_frechet_distance(const core::TrajectoryView &a, const core::Tr
     return upper;
 }
 
-bool frechet_within(const core::TrajectoryView &a, const core::TrajectoryView &b, double max_dist,
-                    FrechetVariant variant) {
-    return variant == FrechetVariant::Continuous ? continuous_frechet_within(a, b, max_dist)
-                                                 : frechet_within(a, b, max_dist);
-}
-
-double frechet_distance(const core::TrajectoryView &a, const core::TrajectoryView &b,
-                        FrechetVariant variant) {
-    const double discrete = frechet_distance(a, b);
+double continuous_frechet_distance(const core::TrajectoryView &a, const core::TrajectoryView &b) {
     // Discrete Fréchet bounds the continuous distance from above
-    return variant == FrechetVariant::Continuous ? continuous_frechet_distance(a, b, 0.0, discrete)
-                                                 : discrete;
+    return continuous_frechet_distance(a, b, 0.0, discrete_frechet_distance(a, b));
 }
 
 } // namespace query
