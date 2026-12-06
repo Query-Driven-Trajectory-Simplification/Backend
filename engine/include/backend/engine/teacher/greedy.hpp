@@ -82,8 +82,8 @@ class Greedy {
     std::vector<double> m_box_weight;     // scaled J_T weight of each box
     std::vector<std::uint64_t> m_offsets; // boxes of each point, CSR
     std::vector<std::uint32_t> m_point_boxes;
-    std::vector<double> m_probe_t, m_probe_x, m_probe_y; // i's where-at probes, by time
-    double m_probe_weight = 0;                           // scaled J_T weight of each probe
+    std::span<const Objective::Probe> m_probes; // i's where-at probes, sorted by time
+    double m_probe_weight = 0;                  // scaled J_T weight of each probe
     double m_min_tolerance = 0, m_max_tolerance = 0;
     double m_min_shape, m_max_shape;
     double m_arc_shape_weight = 0; // scaled J_T weight of the arc-shape half of Shape

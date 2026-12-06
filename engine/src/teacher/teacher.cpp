@@ -148,22 +148,29 @@ CandidateMaker &maker_for(Makers &makers, const Objective &objective, std::size_
     return *makers[i];
 }
 
-// All candidates at each trajectory's budget, or only the selected one
+// Only the selected candidate per trajectory
+KeptPointsPerTrajectory make_selected(const Objective &objective,
+                                      const std::vector<std::size_t> &budgets,
+                                      const std::vector<std::size_t> &caps, Makers &makers,
+                                      const Methods &selected) {
+    KeptPointsPerTrajectory kept(budgets.size());
+    core::parallel_for(budgets.size(), [&](std::size_t i) {
+        auto &maker = maker_for(makers, objective, i, caps[i]);
+        kept[i] = maker.make(selected[i], budgets[i]);
+    });
+    return kept;
+}
+
+// All candidates at each trajectory's budget
 Candidates make_candidates(const Objective &objective, const std::vector<std::size_t> &budgets,
-                           const std::vector<std::size_t> &caps, Makers &makers,
-                           const Methods *selected = nullptr) {
+                           const std::vector<std::size_t> &caps, Makers &makers) {
     Candidates candidates;
     for (auto &kept : candidates)
         kept.resize(budgets.size());
     core::parallel_for(budgets.size(), [&](std::size_t i) {
         auto &maker = maker_for(makers, objective, i, caps[i]);
-        if (selected) {
-            const auto c = (*selected)[i];
+        for (std::size_t c = 0; c < kCandidates.size(); ++c)
             candidates[c][i] = maker.make(c, budgets[i]);
-        } else {
-            for (std::size_t c = 0; c < kCandidates.size(); ++c)
-                candidates[c][i] = maker.make(c, budgets[i]);
-        }
     });
     return candidates;
 }
@@ -302,9 +309,9 @@ class Search {
                 }
             }
         });
-        m_state.resize(db.size());
+        std::vector<core::TrajectoryView> state(db.size());
         for (std::size_t i = 0; i < db.size(); ++i)
-            m_state[i] = m_views[method[i]][i];
+            state[i] = m_views[method[i]][i];
         const double prepare_s = core::seconds_since(start);
         start = std::chrono::steady_clock::now();
         // Lists from the start, then every query also watches any candidate within the distance of
@@ -316,7 +323,7 @@ class Search {
             for (std::size_t c = 0; c < kCandidates.size(); ++c)
                 if (m_representative[i][c] == c)
                     versions[i].push_back(m_views[c][i]);
-        m_knn->watch(versions, m_state);
+        m_knn->watch(versions, state);
         const double knn_s = core::seconds_since(start);
         start = std::chrono::steady_clock::now();
         const auto active = [&](std::size_t i) {
@@ -328,8 +335,8 @@ class Search {
             if (active(i))
                 m_order.push_back(i);
         std::cout << std::format("teacher:   loop setup: prepare {:.1f} s\n", prepare_s);
-        m_join.emplace(objective, m_state);
-        m_range.emplace(objective, m_state);
+        m_join.emplace(objective, state);
+        m_range.emplace(objective, state);
         // Every candidate's deviation, separable value, box coverage and join outcomes; none
         // depend on the others. kNN is scored on the fly with propose_bounded and distances are
         // computed only for trajectories that switch
@@ -410,7 +417,6 @@ class Search {
                     continue;
                 method[i] = best;
                 ++switches;
-                m_state[i] = m_views[best][i];
                 join.apply(best_proposal);
                 range.apply(best_range);
                 knn.apply(i, knn.distances(i, m_views[best][i], true));
@@ -434,7 +440,6 @@ class Search {
     std::vector<std::array<std::size_t, kCandidates.size()>> m_representative;
     std::vector<std::array<std::vector<char>, kCandidates.size()>> m_coverage, m_outcomes;
     std::optional<KnnState> m_knn;
-    std::vector<core::TrajectoryView> m_state;
     std::optional<JoinState> m_join;
     std::optional<RangeState> m_range;
 };
@@ -469,7 +474,6 @@ struct Refined {
     KeptPointsPerTrajectory kept;
     double value;
     std::optional<Objective::Terms> metrics;
-    bool reverted = false;
 };
 
 // Alternating free-knot refinement (knot shifts at fixed per-trajectory budgets) and 1-point
@@ -511,8 +515,8 @@ class Refiner {
             m_value, exact, m_knn.metric(), terms[Objective::Knn], m_range.metric(),
             terms[Objective::Range], m_join.metric(), terms[Objective::Join]);
         if (exact < start_value)
-            return {start_kept, start_value, {}, true};
-        return {std::move(m_kept), exact, terms, false};
+            return {start_kept, start_value, {}};
+        return {std::move(m_kept), exact, terms};
     }
 
   private:
@@ -522,7 +526,7 @@ class Refiner {
     };
 
     struct PreparedMove {
-        std::optional<PreparedTrajectory> prepared;
+        PreparedTrajectory prepared;
         double deviation_m = 0.0;
         double separable = 0.0;
         std::vector<char> join_outcomes;
@@ -576,8 +580,8 @@ class Refiner {
 
     PreparedMove prepare_move(std::size_t i, std::span<const std::size_t> candidate) const {
         PreparedMove move;
-        move.prepared.emplace(m_db.trajectory(i), candidate);
-        const auto view = move.prepared->view();
+        move.prepared.assign(m_db.trajectory(i), candidate);
+        const auto view = move.prepared.view();
         const auto profile = m_objective.deviation_profile(i, view);
         move.deviation_m = profile.max_m;
         move.separable = m_objective.separable(i, view, profile);
@@ -679,8 +683,8 @@ class Refiner {
                                     range_prop.gain + m_knn.propose(i, move.knn_distances);
                 if (gain > kMinImprovement) {
                     commit_move(i, join_prop, range_prop, move.knn_distances,
-                                std::move(*move.prepared), std::move(offers[i].kept),
-                                move.separable, move.deviation_m);
+                                std::move(move.prepared), std::move(offers[i].kept), move.separable,
+                                move.deviation_m);
                     m_value += gain;
                     ++accepted;
                 }
@@ -772,19 +776,22 @@ class Refiner {
             std::size_t accepted = 0;
             for (std::size_t pair_idx = 0; pair_idx < pair_count; ++pair_idx) {
                 const auto [seller, buyer] = pairs[pair_idx];
-                auto old_kept = m_kept[seller];
-                auto previous_knn_distances = m_knn.stored(seller);
-                const double previous_separable = m_separable[seller];
-                const double previous_deviation_m = m_state_error[seller];
+                auto old_owned = std::move(m_owned[seller]);
+                auto old_kept = std::move(m_kept[seller]);
+                auto old_join = m_join.stored(seller);
+                auto old_range = m_range.stored(seller);
+                auto old_knn = m_knn.stored(seller);
+                const double old_separable = m_separable[seller];
+                const double old_deviation_m = m_state_error[seller];
 
                 auto &s_move = seller_moves[pair_idx];
                 const auto s_join = m_join.propose(seller, std::move(s_move.join_outcomes));
                 const auto s_range = m_range.propose(seller, std::move(s_move.range_coverage));
-                const double seller_gain = s_move.separable - m_separable[seller] + s_join.gain +
+                const double seller_gain = s_move.separable - old_separable + s_join.gain +
                                            s_range.gain +
                                            m_knn.propose(seller, s_move.knn_distances);
                 commit_move(seller, s_join, s_range, s_move.knn_distances,
-                            std::move(*s_move.prepared), std::move(sell[seller].kept),
+                            std::move(s_move.prepared), std::move(sell[seller].kept),
                             s_move.separable, s_move.deviation_m);
 
                 auto &b_move = buyer_moves[pair_idx];
@@ -794,17 +801,15 @@ class Refiner {
                                           b_range.gain + m_knn.propose(buyer, b_move.knn_distances);
                 if (seller_gain + buyer_gain > kMinImprovement) {
                     commit_move(buyer, b_join, b_range, b_move.knn_distances,
-                                std::move(*b_move.prepared), std::move(buy[buyer].kept),
+                                std::move(b_move.prepared), std::move(buy[buyer].kept),
                                 b_move.separable, b_move.deviation_m);
                     m_value += seller_gain + buyer_gain;
                     ++accepted;
                 } else {
-                    PreparedTrajectory old_prepared(m_db.trajectory(seller), old_kept);
-                    const auto old_view = old_prepared.view();
-                    commit_move(seller, m_join.propose(seller, old_view),
-                                m_range.propose(seller, old_view), previous_knn_distances,
-                                std::move(old_prepared), std::move(old_kept), previous_separable,
-                                previous_deviation_m);
+                    commit_move(seller, JoinState::Proposal{seller, 0.0, std::move(old_join)},
+                                RangeState::Proposal{seller, 0.0, std::move(old_range)}, old_knn,
+                                std::move(old_owned), std::move(old_kept), old_separable,
+                                old_deviation_m);
                 }
             }
             total_accepted += accepted;
@@ -916,9 +921,8 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 
     std::map<std::string, Arm, std::less<>> outputs;
     // Returns the arm's exact terms; known skips recomputing them
-    auto keep = [&](std::string_view name, const Candidates &from, const Methods &method,
-                    std::optional<Objective::Terms> known = {}) {
-        auto kept = assemble(from, method);
+    auto keep = [&](std::string_view name, const KeptPointsPerTrajectory &kept,
+                    const Methods &method, std::optional<Objective::Terms> known = {}) {
         const auto metrics = known ? *known : objective.metrics(kept);
         const double j_t = objective.total(metrics);
         std::cout << std::format("teacher {}: {}, J_T {:.4f}\n", name, wins(method), j_t);
@@ -944,17 +948,16 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     // independently
     const Methods rdp_methods(db.size(), kRdp);
     Makers makers(db.size());
-    const auto partners = make_candidates(objective, equal_budgets, caps, makers, &rdp_methods);
+    const auto partners = make_selected(objective, equal_budgets, caps, makers, rdp_methods);
     timed("candidates");
-    const auto curves =
-        build_curves(db, objective, partners[kRdp], caps, makers, !needs_candidates);
+    const auto curves = build_curves(db, objective, partners, caps, makers, !needs_candidates);
     timed(std::format("value curves up to {} points", cap));
 
     if (want_budget_rdp) {
         double value = 0;
         const auto budgets = allocate(curves.rdp, total_budget, &value);
         report("RDP allocation", value, budgets);
-        keep("BUDGET_RDP", make_candidates(objective, budgets, caps, makers, &rdp_methods),
+        keep("BUDGET_RDP", make_selected(objective, budgets, caps, makers, rdp_methods),
              rdp_methods);
     }
     if (!needs_candidates)
@@ -964,20 +967,24 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     const auto budgets = allocate(curves.best, total_budget, &value);
     report("allocation", value, budgets);
     const auto choice = curve_methods(curves.best, budgets);
-    const auto candidates =
-        make_candidates(objective, budgets, caps, makers, needs_loop ? nullptr : &choice);
+    if (!needs_loop) {
+        if (want_choice)
+            keep("BUDGET_CHOICE", make_selected(objective, budgets, caps, makers, choice), choice);
+        return collect(outputs, arms);
+    }
+
+    const auto candidates = make_candidates(objective, budgets, caps, makers);
     std::optional<Objective::Terms> choice_metrics;
     if (want_choice)
-        choice_metrics = keep("BUDGET_CHOICE", candidates, choice);
-    if (!needs_loop)
-        return collect(outputs, arms);
+        choice_metrics = keep("BUDGET_CHOICE", assemble(candidates, choice), choice);
 
     Search search(db, objective, candidates, choice);
     const auto checked = checked_loop(objective, candidates, choice, choice_metrics,
                                       search.run(m_seed), "BUDGET_LOOP");
     timed("BUDGET_LOOP");
     if (want_loop)
-        keep("BUDGET_LOOP", candidates, checked.methods, checked.metrics);
+        keep("BUDGET_LOOP", assemble(candidates, checked.methods), checked.methods,
+             checked.metrics);
     if (want_refine) {
         auto trackers = search.trackers();
         auto refined =

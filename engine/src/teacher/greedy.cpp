@@ -63,31 +63,22 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
         for_each_point(
             b, [&](std::size_t k) { m_point_boxes[at[k]++] = static_cast<std::uint32_t>(b); });
 
-    const auto probes = objective.probes(i);
-    std::vector<std::uint32_t> order(probes.begin(), probes.end());
-    std::ranges::sort(order, [&](auto a, auto b) {
-        return workloads.where_at.queries[a].t < workloads.where_at.queries[b].t;
-    });
-    for (const auto k : order) {
-        const auto &probe = workloads.where_at.queries[k];
-        m_probe_t.push_back(probe.t);
-        m_probe_x.push_back(probe.reference.x);
-        m_probe_y.push_back(probe.reference.y);
-    }
-    if (!order.empty())
+    m_probes = objective.probes(i);
+    if (!m_probes.empty())
         m_probe_weight = objective.scale(Objective::WhereAt) * objective.where_at_weight() /
-                         static_cast<double>(order.size());
+                         static_cast<double>(m_probes.size());
 }
 
 double Greedy::score_probe(std::size_t p, std::size_t from, std::size_t to, double near_sq,
                            double far_sq) const {
+    const auto &probe = m_probes[p];
     const double t_from = static_cast<double>(m_trajectory.t[from]);
     const double t_to = static_cast<double>(m_trajectory.t[to]);
     const double fraction =
-        t_to > t_from ? std::clamp((m_probe_t[p] - t_from) / (t_to - t_from), 0.0, 1.0) : 0.0;
+        t_to > t_from ? std::clamp((probe.t - t_from) / (t_to - t_from), 0.0, 1.0) : 0.0;
     const double x = m_trajectory.x[from] + fraction * (m_trajectory.x[to] - m_trajectory.x[from]);
     const double y = m_trajectory.y[from] + fraction * (m_trajectory.y[to] - m_trajectory.y[from]);
-    const double dx = x - m_probe_x[p], dy = y - m_probe_y[p];
+    const double dx = x - probe.x, dy = y - probe.y;
     const double squared = dx * dx + dy * dy;
     if (squared >= far_sq)
         return 0.0;
@@ -97,17 +88,19 @@ double Greedy::score_probe(std::size_t p, std::size_t from, std::size_t to, doub
 }
 
 std::pair<std::size_t, std::size_t> Greedy::probes_between(std::size_t from, std::size_t to) const {
-    if (m_probe_t.empty())
+    if (m_probes.empty())
         return {0, 0};
     const auto lo = static_cast<std::size_t>(
-        std::ranges::lower_bound(m_probe_t, static_cast<double>(m_trajectory.t[from])) -
-        m_probe_t.begin());
+        std::ranges::lower_bound(m_probes, static_cast<double>(m_trajectory.t[from]), {},
+                                 &Objective::Probe::t) -
+        m_probes.begin());
     const auto hi =
         to + 1 == m_trajectory.size()
-            ? m_probe_t.size()
+            ? m_probes.size()
             : static_cast<std::size_t>(
-                  std::ranges::lower_bound(m_probe_t, static_cast<double>(m_trajectory.t[to])) -
-                  m_probe_t.begin());
+                  std::ranges::lower_bound(m_probes, static_cast<double>(m_trajectory.t[to]), {},
+                                           &Objective::Probe::t) -
+                  m_probes.begin());
     return {lo, hi};
 }
 
@@ -185,7 +178,7 @@ struct Greedy::SequenceState {
           far(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
           near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)), kept(n, 0),
           covered(g.box_count(), 0), range_gain(n, 0.0), where_at_gain(n, 0.0),
-          current_scores(g.m_probe_t.size()) {
+          current_scores(g.m_probes.size()) {
         seq.reserve(budget);
         for (std::size_t box = 0; box < g.box_count(); ++box)
             g.for_each_point(box, [&](std::size_t k) { range_gain[k] += g.m_box_weight[box]; });
@@ -208,7 +201,7 @@ struct Greedy::SequenceState {
     }
 
     void refresh_where_at(std::size_t from, std::size_t to) {
-        if (g.m_probe_t.empty())
+        if (g.m_probes.empty())
             return;
         const auto [lo, hi] = g.probes_between(from, to);
         for (std::size_t p = lo; p < hi; ++p)
@@ -217,7 +210,7 @@ struct Greedy::SequenceState {
             double gain = 0.0;
             for (std::size_t p = lo; p < hi; ++p) {
                 const double now = current_scores[p];
-                const double then = g.m_probe_t[p] < static_cast<double>(g.m_trajectory.t[j])
+                const double then = g.m_probes[p].t < static_cast<double>(g.m_trajectory.t[j])
                                         ? g.score_probe(p, from, j, near, far)
                                         : g.score_probe(p, j, to, near, far);
                 gain += then - now;
@@ -263,7 +256,7 @@ std::vector<std::size_t> Greedy::sequence(std::size_t limit,
         if (pick == st.n)
             break;
         keep(pick);
-        if (!m_probe_t.empty() && st.count < st.budget) {
+        if (!m_probes.empty() && st.count < st.budget) {
             const auto it = order.find(pick);
             st.refresh_where_at(*std::prev(it), pick);
             st.refresh_where_at(pick, *std::next(it));
@@ -561,29 +554,20 @@ struct Greedy::LocalContext {
             drops.push_back({m, rng_loss + wa_loss + arc_loss, merged.max_sq, rms_loss});
         }
         std::vector<std::size_t> drop_set;
-        auto add_drop = [&](std::size_t m) {
-            if (std::ranges::find(drop_set, m) == drop_set.end())
-                drop_set.push_back(m);
+        auto add_top = [&](std::size_t k, auto field) {
+            const std::size_t take = std::min(k, drops.size());
+            std::ranges::partial_sort(drops, drops.begin() + static_cast<std::ptrdiff_t>(take),
+                                      [&](const DropInfo &a, const DropInfo &c) {
+                                          return a.*field < c.*field ||
+                                                 (a.*field == c.*field && a.m < c.m);
+                                      });
+            for (std::size_t i = 0; i < take; ++i)
+                if (std::ranges::find(drop_set, drops[i].m) == drop_set.end())
+                    drop_set.push_back(drops[i].m);
         };
-        auto by_local = drops;
-        std::ranges::sort(by_local, [](const DropInfo &a, const DropInfo &c) {
-            return a.local_loss < c.local_loss || (a.local_loss == c.local_loss && a.m < c.m);
-        });
-        for (std::size_t k = 0; k < std::min<std::size_t>(2, by_local.size()); ++k)
-            add_drop(by_local[k].m);
-        auto by_err = drops;
-        std::ranges::sort(by_err, [](const DropInfo &a, const DropInfo &c) {
-            return a.merged_err_sq < c.merged_err_sq ||
-                   (a.merged_err_sq == c.merged_err_sq && a.m < c.m);
-        });
-        for (std::size_t k = 0; k < std::min<std::size_t>(2, by_err.size()); ++k)
-            add_drop(by_err[k].m);
-        auto by_rms = drops;
-        std::ranges::sort(by_rms, [](const DropInfo &a, const DropInfo &c) {
-            return a.rms_loss < c.rms_loss || (a.rms_loss == c.rms_loss && a.m < c.m);
-        });
-        if (!by_rms.empty())
-            add_drop(by_rms[0].m);
+        add_top(2, &DropInfo::local_loss);
+        add_top(2, &DropInfo::merged_err_sq);
+        add_top(1, &DropInfo::rms_loss);
         return drop_set;
     }
 
@@ -608,7 +592,7 @@ struct Greedy::LocalContext {
             const double point_time = static_cast<double>(trajectory.t[point_idx]);
             double probe_score = 0.0;
             for (std::size_t probe_idx = first_probe; probe_idx < past_last_probe; ++probe_idx)
-                probe_score += g.m_probe_t[probe_idx] < point_time
+                probe_score += g.m_probes[probe_idx].t < point_time
                                    ? score_on(probe_idx, start_idx, point_idx)
                                    : score_on(probe_idx, point_idx, end_idx);
             return probe_score * g.m_probe_weight - base_where_at_score;
