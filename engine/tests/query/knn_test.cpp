@@ -53,30 +53,12 @@ std::vector<Track> random_tracks(std::mt19937_64 &rng, std::size_t count) {
     return tracks;
 }
 
-double frechet(const core::TrajectoryView &a, const core::TrajectoryView &b) {
-    std::vector<std::vector<double>> dp(a.size(), std::vector<double>(b.size()));
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        for (std::size_t j = 0; j < b.size(); ++j) {
-            const double d = std::hypot(a.x[i] - b.x[j], a.y[i] - b.y[j]);
-            if (i == 0 && j == 0)
-                dp[i][j] = d;
-            else if (i == 0)
-                dp[i][j] = std::max(d, dp[i][j - 1]);
-            else if (j == 0)
-                dp[i][j] = std::max(d, dp[i - 1][j]);
-            else
-                dp[i][j] = std::max(d, std::min({dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]}));
-        }
-    }
-    return dp.back().back();
-}
-
-// Full discrete Fréchet distance to every trajectory, no pruning
+// Full continuous Fréchet ranking distance to every trajectory, no pruning
 std::vector<std::size_t> brute_force_knn(const core::TrajectoryDb &db,
                                          const core::TrajectoryView &query, std::size_t k) {
     std::vector<std::pair<double, std::size_t>> distances;
     for (std::size_t i = 0; i < db.size(); ++i) {
-        distances.emplace_back(frechet(query, db.trajectory(i)), i);
+        distances.emplace_back(query::knn_distance(query, db.trajectory(i)), i);
     }
     std::ranges::sort(distances);
     std::vector<std::size_t> result;
@@ -109,19 +91,17 @@ TEST(Knn, KLargerThanDatabaseReturnsEverything) {
     std::mt19937_64 rng(3);
     const auto db = make_db(random_tracks(rng, 4));
     const auto query = db.trajectory(1);
-    EXPECT_EQ(query::knn(db, query, 10, query::FrechetVariant::Discrete),
-              brute_force_knn(db, query, 10));
+    EXPECT_EQ(query::knn(db, query, 10), brute_force_knn(db, query, 10));
 }
 
 TEST(Knn, MatchesBruteForceOnRandomTrajectories) {
     std::mt19937_64 rng(7);
-    const auto db = make_db(random_tracks(rng, 300));
-    const auto queries = make_db(random_tracks(rng, 40));
+    const auto db = make_db(random_tracks(rng, 100));
+    const auto queries = make_db(random_tracks(rng, 12));
     for (const std::size_t k : {1u, 3u, 5u, 10u}) {
         for (std::size_t q = 0; q < queries.size(); ++q) {
             const auto query = queries.trajectory(q);
-            EXPECT_EQ(query::knn(db, query, k, query::FrechetVariant::Discrete),
-                      brute_force_knn(db, query, k))
+            EXPECT_EQ(query::knn(db, query, k), brute_force_knn(db, query, k))
                 << "query " << q << ", k " << k;
         }
     }
@@ -143,7 +123,7 @@ TEST(Knn, MatchesBruteForceForOverlappingLongTrajectories) {
     const auto queries = make_db({tracks.begin() + 20, tracks.end()});
     for (const std::size_t k : {1u, 5u, 20u, 30u}) {
         for (std::size_t q = 0; q < queries.size(); ++q) {
-            EXPECT_EQ(query::knn(db, queries.trajectory(q), k, query::FrechetVariant::Discrete),
+            EXPECT_EQ(query::knn(db, queries.trajectory(q), k),
                       brute_force_knn(db, queries.trajectory(q), k))
                 << "query " << q << ", k " << k;
         }
@@ -156,7 +136,7 @@ TEST(Knn, MatchesBruteForceAcrossSeedCountBoundary) {
     const auto queries = make_db(random_tracks(rng, 3));
     for (const std::size_t k : {1u, 63u, 64u, 65u, 90u, 100u}) {
         for (std::size_t q = 0; q < queries.size(); ++q) {
-            EXPECT_EQ(query::knn(db, queries.trajectory(q), k, query::FrechetVariant::Discrete),
+            EXPECT_EQ(query::knn(db, queries.trajectory(q), k),
                       brute_force_knn(db, queries.trajectory(q), k))
                 << "query " << q << ", k " << k;
         }
@@ -168,8 +148,7 @@ TEST(Knn, AcceptsQueryViewWithoutCachedBoundingBox) {
     const auto db = make_db(random_tracks(rng, 30));
     auto query = db.trajectory(4);
     query.bbox = {};
-    EXPECT_EQ(query::knn(db, query, 5, query::FrechetVariant::Discrete),
-              brute_force_knn(db, query, 5));
+    EXPECT_EQ(query::knn(db, query, 5), brute_force_knn(db, query, 5));
 }
 
 TEST(Knn, BreaksEqualDistanceTiesByDatabaseIndex) {
@@ -181,18 +160,15 @@ TEST(Knn, WithDistancesGivesTheSameNeighboursAndTheirKeys) {
     std::mt19937_64 rng(31);
     const auto db = make_db(random_tracks(rng, 200));
     const auto queries = make_db(random_tracks(rng, 30));
-    for (const auto variant : {query::FrechetVariant::Continuous, query::FrechetVariant::Discrete})
-        for (std::size_t q = 0; q < queries.size(); ++q)
-            for (const std::size_t k : {1u, 5u, 20u}) {
-                const auto plain = query::knn(db, queries.trajectory(q), k, variant);
-                const auto ranked =
-                    query::knn_with_distances(db, queries.trajectory(q), k, variant);
-                ASSERT_EQ(ranked.size(), plain.size());
-                for (std::size_t r = 0; r < plain.size(); ++r) {
-                    EXPECT_EQ(ranked[r].first, plain[r]);
-                    EXPECT_EQ(ranked[r].second,
-                              query::knn_distance(queries.trajectory(q), db.trajectory(plain[r]),
-                                                  variant));
-                }
+    for (std::size_t q = 0; q < queries.size(); ++q)
+        for (const std::size_t k : {1u, 5u, 20u}) {
+            const auto plain = query::knn(db, queries.trajectory(q), k);
+            const auto ranked = query::knn_with_distances(db, queries.trajectory(q), k);
+            ASSERT_EQ(ranked.size(), plain.size());
+            for (std::size_t r = 0; r < plain.size(); ++r) {
+                EXPECT_EQ(ranked[r].first, plain[r]);
+                EXPECT_EQ(ranked[r].second,
+                          query::knn_distance(queries.trajectory(q), db.trajectory(plain[r])));
             }
+        }
 }

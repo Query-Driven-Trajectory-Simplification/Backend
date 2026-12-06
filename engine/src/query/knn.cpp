@@ -172,65 +172,6 @@ class CandidateQueue {
     double m_initial_cutoff = std::numeric_limits<double>::infinity();
 };
 
-struct neighbor {
-    std::size_t idx;
-    double squared_frechet_distance;
-
-    bool operator<(const neighbor &other) const {
-        return std::tie(squared_frechet_distance, idx) <
-               std::tie(other.squared_frechet_distance, other.idx);
-    }
-};
-
-std::vector<std::pair<std::size_t, double>>
-discrete_knn(const core::TrajectoryDb &trajectory_db, const core::TrajectoryView &query_trajectory,
-             std::size_t k) {
-    CandidateQueue queue(trajectory_db, query_trajectory, k);
-    // Include candidates equal to the upper bound, since we still need k results
-    const double initial_cutoff =
-        std::nextafter(queue.initial_cutoff(), std::numeric_limits<double>::infinity());
-    std::priority_queue<neighbor> curr_neighbors;
-    std::vector<double> prev;
-    std::vector<double> curr;
-    while (!queue.empty()) {
-        const Candidate candidate = queue.next();
-        const std::size_t i = candidate.idx;
-        const double curr_max_dist =
-            curr_neighbors.size() < k
-                ? initial_cutoff
-                : std::nextafter(curr_neighbors.top().squared_frechet_distance,
-                                 std::numeric_limits<double>::infinity());
-        if (candidate.squared_lower_bound >= curr_max_dist)
-            break;
-
-        core::TrajectoryView reference_trajectory = trajectory_db.trajectory(i);
-        if (std::isfinite(curr_max_dist) &&
-            squared_points_to_box_lower_bound(query_trajectory, reference_trajectory,
-                                              curr_max_dist) >= curr_max_dist)
-            continue;
-        const double curr_dist = get_squared_frechet_distance(
-            query_trajectory, reference_trajectory, curr_max_dist, prev, curr);
-        if (curr_dist >= curr_max_dist && std::isfinite(curr_max_dist))
-            continue;
-        if (curr_neighbors.size() < k) {
-            curr_neighbors.push({.idx = i, .squared_frechet_distance = curr_dist});
-            continue;
-        }
-        if (neighbor{.idx = i, .squared_frechet_distance = curr_dist} < curr_neighbors.top()) {
-            curr_neighbors.pop();
-            curr_neighbors.push({.idx = i, .squared_frechet_distance = curr_dist});
-        }
-    }
-
-    std::vector<std::pair<std::size_t, double>> result(curr_neighbors.size());
-    for (std::size_t i = result.size(); i > 0; --i) {
-        result[i - 1] = {curr_neighbors.top().idx,
-                         std::sqrt(curr_neighbors.top().squared_frechet_distance)};
-        curr_neighbors.pop();
-    }
-    return result;
-}
-
 // The first millimetre radius accepted by the continuous decision predicate. Unlike an
 // arbitrary bisection midpoint, this key is identical for different valid initial bounds.
 double continuous_rank_distance(const core::TrajectoryView &a, const core::TrajectoryView &b,
@@ -338,12 +279,11 @@ std::vector<std::pair<std::size_t, double>> continuous_knn(const core::Trajector
 
 } // namespace
 
-double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b,
-                    FrechetVariant variant) {
-    const double upper = frechet_distance(a, b);
-    if (variant == FrechetVariant::Discrete || !std::isfinite(upper))
-        return upper;
-    const double squared_upper = upper * upper;
+double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b) {
+    const double squared_upper = squared_greedy_upper_bound(a, b);
+    if (!std::isfinite(squared_upper))
+        return std::numeric_limits<double>::infinity();
+    const double upper = std::sqrt(squared_upper);
     const double lower = std::sqrt(
         std::max({squared_endpoint_lower_bound(a, b), squared_box_extent_lower_bound(a, b),
                   squared_directed_hausdorff(a, b, squared_upper),
@@ -352,12 +292,11 @@ double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b
 }
 
 std::vector<std::size_t> knn(const core::TrajectoryDb &trajectory_db,
-                             const core::TrajectoryView &query_trajectory, std::size_t k,
-                             FrechetVariant variant) {
+                             const core::TrajectoryView &query_trajectory, std::size_t k) {
     if (k == 0) {
         throw std::invalid_argument("knn: k = 0, no neighbors");
     }
-    const auto ranked = knn_with_distances(trajectory_db, query_trajectory, k, variant);
+    const auto ranked = knn_with_distances(trajectory_db, query_trajectory, k);
     std::vector<std::size_t> result(ranked.size());
     for (std::size_t i = 0; i < ranked.size(); ++i)
         result[i] = ranked[i].first;
@@ -367,13 +306,11 @@ std::vector<std::size_t> knn(const core::TrajectoryDb &trajectory_db,
 std::vector<std::pair<std::size_t, double>>
 knn_with_distances(const core::TrajectoryDb &trajectory_db,
                    const core::TrajectoryView &query_trajectory, std::size_t k,
-                   FrechetVariant variant, const KnownDistance &known) {
+                   const KnownDistance &known) {
     if (k == 0) {
         throw std::invalid_argument("knn: k = 0, no neighbors");
     }
-    return variant == FrechetVariant::Discrete
-               ? discrete_knn(trajectory_db, query_trajectory, k)
-               : continuous_knn(trajectory_db, query_trajectory, k, known);
+    return continuous_knn(trajectory_db, query_trajectory, k, known);
 }
 
 KnnWorkload generate_knn_queries(const core::TrajectoryDb &original,
@@ -382,9 +319,6 @@ KnnWorkload generate_knn_queries(const core::TrajectoryDb &original,
 
     if (config.k == 0) {
         throw std::invalid_argument("knn: k = 0, no neighbors");
-    }
-    if (config.p < 0.0 || config.p > 1.0) {
-        throw std::invalid_argument("knn: p must be in [0, 1]");
     }
 
     std::vector<std::size_t> picked(query_pool.size());
@@ -395,12 +329,11 @@ KnnWorkload generate_knn_queries(const core::TrajectoryDb &original,
         picked.resize(config.query_count);
     }
 
-    KnnWorkload results{core::subset(query_pool, picked), {}, config.k, config.p, config.frechet};
+    KnnWorkload results{core::subset(query_pool, picked), {}, config.k};
     results.entries.resize(results.queries.size());
 
     core::parallel_for(results.queries.size(), [&](std::size_t i) {
-        results.entries[i] = {
-            i, knn(original, results.queries.trajectory(i), config.k, config.frechet)};
+        results.entries[i] = {i, knn(original, results.queries.trajectory(i), config.k)};
     });
     return results;
 }

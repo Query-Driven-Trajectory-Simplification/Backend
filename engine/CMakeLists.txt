@@ -42,10 +42,9 @@ add_library(engine
     src/query/join.cpp
     src/evaluator/join.cpp
     src/evaluator/combined.cpp
-    src/query/route_clustering.cpp
-    src/evaluator/route_clustering.cpp
     src/teacher/workloads.cpp
     src/teacher/objective.cpp
+    src/teacher/states.cpp
     src/teacher/curves.cpp
     src/teacher/greedy.cpp
     src/teacher/teacher.cpp
@@ -98,7 +97,6 @@ add_executable(engine_tests
     tests/query/join_test.cpp
     tests/query/knn_test.cpp
     tests/query/range_test.cpp
-    tests/query/route_clustering_test.cpp
     tests/query/where_at_test.cpp
     tests/selection/bottom_up_test.cpp
     tests/selection/rdp_test.cpp

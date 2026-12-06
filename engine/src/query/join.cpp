@@ -1,6 +1,5 @@
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/core/parallel.hpp"
-#include "backend/engine/core/simplification.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
 
 #include <algorithm>
@@ -29,11 +28,10 @@ std::vector<std::size_t> endpoint_candidates(const core::TrajectoryDb &trajector
 } // namespace
 
 std::vector<std::size_t> join(const core::TrajectoryDb &trajectories,
-                              const core::TrajectoryView &query, double eps,
-                              FrechetVariant variant) {
+                              const core::TrajectoryView &query, double eps) {
     std::vector<std::size_t> result;
     for (const auto i : endpoint_candidates(trajectories, query, eps)) {
-        if (frechet_within(query, trajectories.trajectory(i), eps, variant))
+        if (continuous_frechet_within(query, trajectories.trajectory(i), eps))
             result.push_back(i);
     }
     return result;
@@ -45,9 +43,6 @@ JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
     if (!std::isfinite(config.eps_m) || config.eps_m <= 0.0)
         throw std::invalid_argument("join: eps_m must be finite and positive");
 
-    if (config.mode == JoinMode::Self)
-        return generate_self_join(original, config.eps_m, config.frechet);
-
     std::vector<std::size_t> picked(query_pool.size());
     std::iota(picked.begin(), picked.end(), 0);
     if (config.query_count != 0 && config.query_count < picked.size()) {
@@ -56,8 +51,7 @@ JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
         picked.resize(config.query_count);
     }
 
-    JoinWorkload results{
-        core::subset(query_pool, picked), {}, config.eps_m, JoinMode::HeldOut, config.frechet};
+    JoinWorkload results{core::subset(query_pool, picked), {}, config.eps_m};
     const std::size_t n = results.queries.size();
     if (n == 0 || original.size() == 0)
         return results;
@@ -69,42 +63,11 @@ JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
         entry.query_index = i;
         entry.candidates = endpoint_candidates(original, query, results.eps_m);
         for (const auto j : entry.candidates) {
-            if (frechet_within(query, original.trajectory(j), results.eps_m, config.frechet))
+            if (continuous_frechet_within(query, original.trajectory(j), results.eps_m))
                 entry.reference.push_back(j);
         }
     });
     return results;
-}
-
-JoinWorkload generate_self_join(const core::TrajectoryDb &original, double eps_m,
-                                FrechetVariant variant) {
-    if (!std::isfinite(eps_m) || eps_m <= 0.0)
-        throw std::invalid_argument("self join: eps_m must be finite and positive");
-    core::Simplification endpoints;
-    for (std::size_t i = 0; i < original.size(); ++i) {
-        const auto n = original.trajectory(i).size();
-        if (n == 0)
-            throw std::invalid_argument("self join: empty trajectory");
-        const std::vector<std::size_t> kept =
-            n == 1 ? std::vector<std::size_t>{0} : std::vector<std::size_t>{0, n - 1};
-        endpoints.add_trajectory(kept);
-    }
-    JoinWorkload result{core::materialize(original, endpoints), {}, eps_m, JoinMode::Self, variant};
-    result.entries.resize(original.size());
-    core::parallel_for(original.size(), [&](std::size_t i) {
-        auto &entry = result.entries[i];
-        entry.query_index = i;
-        const auto a = original.trajectory(i);
-        for (std::size_t j = i + 1; j < original.size(); ++j) {
-            const auto b = original.trajectory(j);
-            if (endpoint_lower_bound(a, b) > eps_m)
-                continue;
-            entry.candidates.push_back(j);
-            if (frechet_within(a, b, eps_m, variant))
-                entry.reference.push_back(j);
-        }
-    });
-    return result;
 }
 
 void check_extra_thresholds(std::span<const double> eps_m, double main_eps_m,

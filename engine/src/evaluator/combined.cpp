@@ -52,8 +52,6 @@ double normalize(double score, double floor) {
 NormalizedScores normalize_scores(const Scoretable &scores, const Scoretable &floor) {
     NormalizedScores result;
     result.knn_recall_at_k = normalize(scores.knn.recall_at_k, floor.knn.recall_at_k);
-    result.knn_kendalls_tau_topk =
-        normalize(scores.knn.kendalls_tau_topk, floor.knn.kendalls_tau_topk);
     result.range_recall = normalize(scores.range_recall, floor.range_recall);
     result.range_f1 = normalize(scores.range_f1, floor.range_f1);
     result.where_at_within_radius =
@@ -61,7 +59,6 @@ NormalizedScores normalize_scores(const Scoretable &scores, const Scoretable &fl
     result.where_at_average_hit =
         normalize(scores.where_at.average_hit, floor.where_at.average_hit);
     result.join_f1 = normalize(scores.join.f1, floor.join.f1);
-    result.clustering_score = normalize(scores.clustering.score, floor.clustering.score);
 
     result.knn = result.knn_recall_at_k;
     result.range = result.range_f1;
@@ -69,22 +66,9 @@ NormalizedScores normalize_scores(const Scoretable &scores, const Scoretable &fl
     result.join = grid_mean(
         result.join_f1, scores.join_grid, floor.join_grid,
         [](const JoinScores &join) { return join.f1; }, "join");
-    result.clustering = grid_mean(
-        result.clustering_score, scores.clustering_grid, floor.clustering_grid,
-        [](const RouteClusteringScores &clustering) { return clustering.score; }, "clustering");
-    result.self_join = normalize(scores.self_join.f1, floor.self_join.f1);
-    result.self_knn = normalize(scores.self_knn.recall_at_k, floor.self_knn.recall_at_k);
-    result.self_join_mean = grid_mean(
-        result.self_join, scores.self_join_grid, floor.self_join_grid,
-        [](const JoinScores &join) { return join.f1; }, "self join");
 
-    // Clustering and the self join stay out (see combined.hpp)
     result.combined =
         mean_ignoring_nan(std::array{result.knn, result.range, result.where_at, result.join});
-    const std::array internal{result.self_knn, result.range, result.where_at,
-                              result.self_join_mean};
-    if (std::ranges::none_of(internal, [](double v) { return std::isnan(v); }))
-        result.combined_self = mean_ignoring_nan(internal);
     return result;
 }
 

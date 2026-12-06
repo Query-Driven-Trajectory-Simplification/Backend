@@ -64,8 +64,8 @@ def train_stage2(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=MIN_LEARNING_RATE)
 
     num_samples = len(norm_features)
+    model.train()
     for _ in range(epochs):
-        model.train()
         perm = torch.randperm(num_samples, device=device)
         for batch_start in range(0, num_samples, BATCH_SIZE):
             batch_idx = perm[batch_start : batch_start + BATCH_SIZE]
