@@ -51,7 +51,7 @@ teacher::WorkloadConfig teacher_workload_config(const Config &config);
 
 teacher::ObjectiveConfig teacher_objective_config(const Config &config);
 
-// The test where-at tolerance ramp and probe gap, for the student's selector
+// The test where-at tolerance ramp, probe settings, and selector pass count for the student.
 student::SelectorShape student_selector_shape(const Config &config);
 
 } // namespace pipeline

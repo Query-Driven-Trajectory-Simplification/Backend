@@ -2,14 +2,13 @@
 #include "backend/engine/evaluator/combined.hpp"
 #include "backend/engine/io/workload_export.hpp"
 
-#include <cmath>
 #include <iostream>
 
 namespace pipeline {
 
 namespace {
 
-void print_scores(const evaluator::Scoretable &scores) {
+void print_scores(const evaluator::ScoreTable &scores) {
     std::cout << "  knn recall@k: " << scores.knn.recall_at_k << " (" << scores.knn.query_count
               << " queries)\n";
     std::cout << "  where-at: average hit=" << scores.where_at.average_hit

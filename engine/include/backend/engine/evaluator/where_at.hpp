@@ -19,10 +19,10 @@ struct WhereAtScores {
     double average_hit = std::numeric_limits<double>::quiet_NaN();
 };
 
-// Scores are in [0,1], averaged within trips first, then equally across trips.
+// Scores are in [0, 1], averaged within trajectories first, then equally across trajectories.
 // average_hit averages success over a uniform tolerance in the configured range.
 // Distances must be finite and nonnegative, with min_tolerance_m < max_tolerance_m.
-WhereAtScores evaluate_where_at(const core::TrajectoryDb &compressed,
+WhereAtScores evaluate_where_at(const core::TrajectoryDb &simplified,
                                 std::span<const query::WhereAtQuery> queries,
                                 const WhereAtScoringConfig &config = {});
 

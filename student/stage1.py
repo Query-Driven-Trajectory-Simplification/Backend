@@ -12,7 +12,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from common import build_mlp, standardize
+from common import (
+    HIDDEN,
+    LEARNING_RATE,
+    MIN_LEARNING_RATE,
+    WEIGHT_DECAY,
+    build_mlp,
+    standardize,
+)
 
 ANCHORS = np.array([2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], dtype=np.float32)
 LOG_ANCHORS = np.log(ANCHORS)
@@ -22,10 +29,6 @@ MIN_CURVE_DROP = 1e-2
 
 # Training only
 EPOCHS = 800
-HIDDEN = 64
-LEARNING_RATE = 2e-3
-MIN_LEARNING_RATE = 1e-4  # where the cosine schedule ends
-WEIGHT_DECAY = 1e-4
 HUBER_DELTA = 0.25
 
 

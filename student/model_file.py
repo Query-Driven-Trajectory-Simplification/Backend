@@ -17,15 +17,15 @@ MODEL_VERSION = 3
 
 def save_model(
     out_path: Path,
-    budget_net,
-    s1_mean,
-    s1_std,
-    weight_net,
-    s2_mean,
-    s2_std,
+    budget_net: nn.Module,
+    s1_mean: np.ndarray,
+    s1_std: np.ndarray,
+    weight_net: nn.Sequential,
+    s2_mean: np.ndarray,
+    s2_std: np.ndarray,
     log_presets: np.ndarray,
     fixed_weights: np.ndarray,
-):
+) -> None:
     def write_u32(out_file, val: int) -> None:
         out_file.write(struct.pack("<I", int(val)))
 

@@ -1,5 +1,6 @@
 #include "backend/engine/pipeline/pipeline.hpp"
 #include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/io/workload_export.hpp"
@@ -15,12 +16,10 @@
 #include <magic_enum/magic_enum.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <format>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <string>
 
 namespace pipeline {
@@ -95,8 +94,7 @@ void run(const Config &config) {
                              database, budget, selection::bottom_up::Measure::Ped));
 
         for (const double alpha : config.allocation_alphas) {
-            const auto budgets = allocation::create_trajectory_budgets(
-                database, allocation::AllocatorType::SizeProportional, budget, alpha);
+            const auto budgets = allocation::proportional_budget(database, budget, alpha);
             for (const auto algorithm : config.algorithms) {
                 if (algorithm == selection::AlgorithmType::RDP_GLOBAL ||
                     algorithm == selection::AlgorithmType::BOTTOM_UP_PED_GLOBAL)

@@ -61,14 +61,14 @@ double sample_time(const std::vector<EligibleInterval> &intervals, std::size_t p
 
 } // namespace
 
-WhereAtWorkload generate_where_at_queries(const core::TrajectoryDb &uncompressed_database,
+WhereAtWorkload generate_where_at_queries(const core::TrajectoryDb &original,
                                           const WhereAtConfig &config, std::uint64_t seed) {
     validate_config(config);
 
     WhereAtWorkload result;
     std::size_t eligible = 0;
-    for (std::size_t i = 0; i < uncompressed_database.size(); ++i) {
-        const auto times = uncompressed_database.trajectory(i).t;
+    for (std::size_t i = 0; i < original.size(); ++i) {
+        const auto times = original.trajectory(i).t;
         eligible +=
             std::adjacent_find(times.begin(), times.end(), [&](auto a, auto b) {
                 return static_cast<double>(b) - static_cast<double>(a) <= config.max_gap_seconds;
@@ -78,8 +78,8 @@ WhereAtWorkload generate_where_at_queries(const core::TrajectoryDb &uncompressed
         throw std::length_error("where-at: too many probes");
     result.queries.reserve(eligible * config.probes_per_trajectory);
     std::mt19937_64 rng(seed);
-    for (std::size_t i = 0; i < uncompressed_database.size(); i++) {
-        const auto trajectory = uncompressed_database.trajectory(i);
+    for (std::size_t i = 0; i < original.size(); i++) {
+        const auto trajectory = original.trajectory(i);
         const auto intervals = eligible_intervals(trajectory, config.max_gap_seconds);
         if (intervals.empty()) {
             result.skipped_trajectories += 1;

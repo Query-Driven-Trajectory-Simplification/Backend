@@ -2,8 +2,7 @@
 
 #include <cmath>
 
-// Please don't use this as "trajectory consists of LocalPoint". LocalPoint has no timestamp, so it
-// wouldnt make sense to use for the direct points of trajectories, if needed make a Point struct
+// 2D projected position in local metres (no timestamp; trajectories store separate SoA columns).
 
 namespace core {
 

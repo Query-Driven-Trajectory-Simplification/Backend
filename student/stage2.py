@@ -11,13 +11,16 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from common import build_mlp, standardize
+from common import (
+    HIDDEN,
+    LEARNING_RATE,
+    MIN_LEARNING_RATE,
+    WEIGHT_DECAY,
+    build_mlp,
+    standardize,
+)
 
 EPOCHS = 60
-HIDDEN = 64
-LEARNING_RATE = 2e-3
-MIN_LEARNING_RATE = 1e-4
-WEIGHT_DECAY = 1e-4
 BATCH_SIZE = 1024
 TIE_TOLERANCE = 1e-12
 

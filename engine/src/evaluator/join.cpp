@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
-#include <stdexcept>
 #include <vector>
 
 namespace evaluator {
@@ -31,42 +30,35 @@ double average(const std::vector<double> &values) {
                         : sum / static_cast<double>(counted);
 }
 
-} // namespace
-
-JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinWorkload &workload,
-                        std::vector<std::pair<std::size_t, std::size_t>> *matched_pairs) {
-    if (matched_pairs)
-        matched_pairs->clear();
+JoinEvaluation run_join_impl(const core::TrajectoryDb &simplified,
+                             const query::JoinWorkload &workload, bool build_pairs) {
     const std::size_t n = workload.entries.size();
     const double nan = std::numeric_limits<double>::quiet_NaN();
 
-    // Simplification keeps endpoints, so the original candidates cover every possible match
+    // Simplification keeps endpoints, so the original candidates cover every possible match.
     std::vector<std::vector<std::size_t>> matched(n);
     core::parallel_for(n, [&](std::size_t i) {
         const auto &entry = workload.entries[i];
         const auto query = workload.queries.trajectory(entry.query_index);
         for (const auto j : entry.candidates) {
-            if (query::continuous_frechet_within(query, compressed.trajectory(j), workload.eps_m))
+            if (query::continuous_frechet_within(query, simplified.trajectory(j), workload.eps_m))
                 matched[i].push_back(j);
         }
     });
 
     std::vector<Counts> counts(n);
-    std::vector<std::size_t> truth(n, 0);
-    JoinScores result{.eps_m = workload.eps_m, .query_count = n};
+    JoinScores result{.query_count = n};
+    std::size_t reference_pairs = 0;
+    std::size_t true_positive_pairs = 0;
     for (std::size_t i = 0; i < n; ++i) {
         const auto &entry = workload.entries[i];
         for (const auto j : matched[i]) {
-            if (matched_pairs)
-                matched_pairs->emplace_back(entry.query_index, j);
             const bool hit = std::ranges::binary_search(entry.reference, j);
             ++counts[i].found;
             counts[i].hits += hit;
-            result.true_positive_pairs += hit;
+            true_positive_pairs += hit;
         }
-        truth[i] += entry.reference.size();
-        result.candidate_pairs += entry.candidates.size();
-        result.reference_pairs += entry.reference.size();
+        reference_pairs += entry.reference.size();
         result.predicted_pairs += matched[i].size();
     }
 
@@ -74,39 +66,45 @@ JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinW
     for (std::size_t q = 0; q < n; ++q) {
         const auto hits = static_cast<double>(counts[q].hits);
         const auto found = static_cast<double>(counts[q].found);
-        const auto expected = static_cast<double>(truth[q]);
+        const auto expected = static_cast<double>(workload.entries[q].reference.size());
         if (counts[q].found != 0)
             precision[q] = hits / found;
-        if (truth[q] != 0)
+        if (!workload.entries[q].reference.empty())
             recall[q] = hits / expected;
-        if (counts[q].found != 0 || truth[q] != 0)
+        if (counts[q].found != 0 || !workload.entries[q].reference.empty())
             f1[q] = 2.0 * hits / (found + expected);
     }
     result.f1 = average(f1);
     result.precision = average(precision);
     result.recall = average(recall);
 
-    const auto hits = static_cast<double>(result.true_positive_pairs);
+    const auto hits = static_cast<double>(true_positive_pairs);
     const auto found = static_cast<double>(result.predicted_pairs);
-    const auto expected = static_cast<double>(result.reference_pairs);
-    result.micro_precision = found == 0 ? nan : hits / found;
-    result.micro_recall = expected == 0 ? nan : hits / expected;
+    const auto expected = static_cast<double>(reference_pairs);
     result.micro_f1 = found + expected == 0 ? nan : 2.0 * hits / (found + expected);
 
     JoinEvaluation evaluation{.scores = result, .pairs = {}};
-    evaluation.pairs.reserve(result.predicted_pairs);
-    for (std::size_t i = 0; i < n; ++i) {
-        const auto &entry = workload.entries[i];
-        const auto first = workload.queries.trajectory(entry.query_index).trajectory_id;
-        for (const auto j : matched[i])
-            evaluation.pairs.push_back({first, compressed.trajectory(j).trajectory_id});
+    if (build_pairs) {
+        evaluation.pairs.reserve(result.predicted_pairs);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto &entry = workload.entries[i];
+            const auto first = workload.queries.trajectory(entry.query_index).trajectory_id;
+            for (const auto j : matched[i])
+                evaluation.pairs.push_back({first, simplified.trajectory(j).trajectory_id});
+        }
     }
     return evaluation;
 }
 
-JoinScores evaluate_join(const core::TrajectoryDb &compressed, const query::JoinWorkload &workload,
-                         std::vector<std::pair<std::size_t, std::size_t>> *matched_pairs) {
-    return run_join(compressed, workload, matched_pairs).scores;
+} // namespace
+
+JoinEvaluation run_join(const core::TrajectoryDb &simplified, const query::JoinWorkload &workload) {
+    return run_join_impl(simplified, workload, true);
+}
+
+JoinScores evaluate_join(const core::TrajectoryDb &simplified,
+                         const query::JoinWorkload &workload) {
+    return run_join_impl(simplified, workload, false).scores;
 }
 
 } // namespace evaluator

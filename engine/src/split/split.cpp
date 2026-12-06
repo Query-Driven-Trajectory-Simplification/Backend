@@ -13,7 +13,7 @@ namespace split {
 
 namespace {
 
-void validate(double value) {
+void validate_query_share(double value) {
     if (!(value >= 0.0 && value <= 1.0)) {
         throw std::invalid_argument("split: query_percentage must be between 0 and 1");
     }
@@ -25,13 +25,13 @@ std::size_t compute_split_index(std::size_t n, double query_percentage) {
     return n - query_count;
 }
 
-std::int64_t start_time(const core::TrajectoryDb &db, std::size_t idx) {
-    const auto view = db.trajectory(idx);
+std::int64_t start_time(const core::TrajectoryDb &trajectories, std::size_t idx) {
+    const auto view = trajectories.trajectory(idx);
     return view.t.empty() ? std::numeric_limits<std::int64_t>::max() : view.t.front();
 }
 
 TrajectoryDbSplit time_split(const core::TrajectoryDb &trajectories, double query_percentage) {
-    validate(query_percentage);
+    validate_query_share(query_percentage);
 
     std::vector<std::size_t> indices(trajectories.size());
     std::iota(indices.begin(), indices.end(), 0);
@@ -48,15 +48,15 @@ TrajectoryDbSplit time_split(const core::TrajectoryDb &trajectories, double quer
 
 TrajectoryDbSplit random_split(const core::TrajectoryDb &trajectories, double query_percentage,
                                std::uint64_t seed) {
-    validate(query_percentage);
+    validate_query_share(query_percentage);
 
     const std::size_t n = trajectories.size();
     const auto split_index = compute_split_index(n, query_percentage);
     std::size_t queries_needed = n - split_index;
 
-    std::vector<std::size_t> train_indices;
+    std::vector<std::size_t> database_indices;
     std::vector<std::size_t> query_indices;
-    train_indices.reserve(split_index);
+    database_indices.reserve(split_index);
     query_indices.reserve(queries_needed);
 
     std::mt19937_64 rng(seed);
@@ -68,11 +68,11 @@ TrajectoryDbSplit random_split(const core::TrajectoryDb &trajectories, double qu
             query_indices.push_back(i);
             --queries_needed;
         } else {
-            train_indices.push_back(i);
+            database_indices.push_back(i);
         }
     }
 
-    return TrajectoryDbSplit{.database = std::move(train_indices),
+    return TrajectoryDbSplit{.database = std::move(database_indices),
                              .queries = std::move(query_indices)};
 }
 

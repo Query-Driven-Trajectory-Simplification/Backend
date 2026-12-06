@@ -65,18 +65,18 @@ void write_knn_parquet(std::span<const evaluator::KnnAnswer> answers,
 void write_range_parquet(std::span<const std::vector<std::int32_t>> answers,
                          const std::filesystem::path &path) {
     arrow::Int64Builder query_indices;
-    arrow::Int32Builder trajectory_ids;
+    arrow::Int32Builder traj_ids;
     for (std::size_t i = 0; i < answers.size(); ++i) {
         for (const auto id : answers[i]) {
             check_arrow(query_indices.Append(static_cast<std::int64_t>(i)));
-            check_arrow(trajectory_ids.Append(id));
+            check_arrow(traj_ids.Append(id));
         }
     }
     const auto schema = arrow::schema({arrow::field("query_index", arrow::int64()),
                                        arrow::field("trajectory_id", arrow::int32())});
-    write_parquet(arrow::Table::Make(
-                      schema, {unwrap(query_indices.Finish()), unwrap(trajectory_ids.Finish())}),
-                  path);
+    write_parquet(
+        arrow::Table::Make(schema, {unwrap(query_indices.Finish()), unwrap(traj_ids.Finish())}),
+        path);
 }
 
 void write_range_queries_parquet(std::span<const query::RangeQuery> range,
@@ -115,13 +115,13 @@ void write_range_queries_parquet(std::span<const query::RangeQuery> range,
 
 void write_trajectory_parquet(const core::TrajectoryDb &database,
                               const std::filesystem::path &path) {
-    arrow::Int32Builder trajectory_ids;
+    arrow::Int32Builder traj_ids;
     arrow::Int64Builder timestamps;
     arrow::DoubleBuilder latitudes, longitudes;
     for (std::size_t i = 0; i < database.size(); ++i) {
         const auto trajectory = database.trajectory(i);
         for (std::size_t j = 0; j < trajectory.size(); ++j) {
-            check_arrow(trajectory_ids.Append(trajectory.trajectory_id));
+            check_arrow(traj_ids.Append(trajectory.trajectory_id));
             check_arrow(timestamps.Append(trajectory.t[j]));
             check_arrow(latitudes.Append(trajectory.lat[j]));
             check_arrow(longitudes.Append(trajectory.lon[j]));
@@ -131,22 +131,23 @@ void write_trajectory_parquet(const core::TrajectoryDb &database,
         {arrow::field("trajectory_id", arrow::int32()), arrow::field("t", arrow::int64()),
          arrow::field("lat", arrow::float64()), arrow::field("lon", arrow::float64())});
     write_parquet(
-        arrow::Table::Make(schema, {unwrap(trajectory_ids.Finish()), unwrap(timestamps.Finish()),
+        arrow::Table::Make(schema, {unwrap(traj_ids.Finish()), unwrap(timestamps.Finish()),
                                     unwrap(latitudes.Finish()), unwrap(longitudes.Finish())}),
         path);
 }
 
 void write_join_parquet(std::span<const evaluator::JoinPair> pairs,
                         const std::filesystem::path &path) {
-    arrow::Int32Builder firsts, seconds;
+    arrow::Int32Builder first_ids, second_ids;
     for (const auto &pair : pairs) {
-        check_arrow(firsts.Append(pair.first));
-        check_arrow(seconds.Append(pair.second));
+        check_arrow(first_ids.Append(pair.first));
+        check_arrow(second_ids.Append(pair.second));
     }
     const auto schema = arrow::schema({arrow::field("first_trajectory_id", arrow::int32()),
                                        arrow::field("second_trajectory_id", arrow::int32())});
-    write_parquet(arrow::Table::Make(schema, {unwrap(firsts.Finish()), unwrap(seconds.Finish())}),
-                  path);
+    write_parquet(
+        arrow::Table::Make(schema, {unwrap(first_ids.Finish()), unwrap(second_ids.Finish())}),
+        path);
 }
 
 } // namespace

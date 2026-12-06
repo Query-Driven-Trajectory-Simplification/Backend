@@ -6,7 +6,6 @@
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>

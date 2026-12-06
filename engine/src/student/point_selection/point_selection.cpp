@@ -11,23 +11,21 @@
 
 namespace student {
 namespace {
-using KeepPoints = std::vector<std::size_t>;
+using KeptPoints = std::vector<std::size_t>;
 // One budget and one weight set per trajectory
 bool same_input_size(const core::TrajectoryDb &db, std::span<const std::size_t> budgets,
                      std::span<const SelectorWeights> weights) {
     return budgets.size() == db.size() && weights.size() == db.size();
 }
 
-KeepPoints select_points_for_trajectory(std::size_t index, const core::TrajectoryDb &db,
+KeptPoints select_points_for_trajectory(std::size_t index, const core::TrajectoryDb &db,
                                         const StudentInputs &input_ctx, std::size_t budget,
                                         const SelectorWeights &weights) {
     const auto &selection_pool = input_ctx.pools[index];
     const auto &uncovered_range_boxes = input_ctx.range.uncov_boxes[index];
     const double uncovered_range_fraction = input_ctx.range.uncov_frac[index];
-    KeepPoints selected_points =
-        select_on_pool(db.trajectory(index), selection_pool, budget, weights, input_ctx.shape,
-                       uncovered_range_boxes, uncovered_range_fraction);
-    return selected_points;
+    return select_on_pool(db.trajectory(index), selection_pool, budget, weights, input_ctx.shape,
+                          uncovered_range_boxes, uncovered_range_fraction);
 }
 
 } // namespace

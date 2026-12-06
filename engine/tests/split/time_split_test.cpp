@@ -27,7 +27,7 @@ TEST(TimeSplitTest, SortsUnsortedTrajectories) {
     EXPECT_EQ(result.queries, (std::vector<std::size_t>{2, 0}));
 }
 
-// The time split rounds up the amout of query indices, as seen in this test below
+// The time split rounds up the amount of query indices, as seen in this test below
 TEST(TimeSplitTest, StandardSplit) {
     auto db = make_db({0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
     auto result = split::split(db, {.type = split::SplitType::Time, .query_percentage = 0.25});

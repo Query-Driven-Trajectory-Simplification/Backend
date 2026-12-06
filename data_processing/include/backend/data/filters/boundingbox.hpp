@@ -19,7 +19,7 @@ struct BoundingBox {
     }
 };
 
-// Approximate Beijing boundaries, taken from MLsimp boundaries.
+// Approximate Beijing boundaries, taken from MLSimp boundaries.
 inline constexpr BoundingBox kBeijing = {
     .min_lat = 39.4,
     .max_lat = 41.59471,

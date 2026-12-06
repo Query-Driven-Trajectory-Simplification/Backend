@@ -7,4 +7,4 @@ namespace io {
 
 core::TrajectoryDb load_trajectories(const std::filesystem::path &path);
 
-}
+} // namespace io

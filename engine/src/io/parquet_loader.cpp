@@ -85,7 +85,8 @@ read_trajectory_db_from_batches(const std::filesystem::path &path) {
             if (id == previous_id)
                 continue;
             if (id < previous_id)
-                return arrow::Status::Invalid("trajectory_id not sorted; rows of a trip are split");
+                return arrow::Status::Invalid(
+                    "trajectory_id not sorted; rows of a trajectory are split");
             offsets.push_back(batch_start + static_cast<std::size_t>(i));
             trajectory_ids.push_back(id);
             previous_id = id;

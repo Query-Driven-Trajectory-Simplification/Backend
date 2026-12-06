@@ -144,8 +144,8 @@ struct Greedy::SequenceState {
     const Greedy &g;
     std::size_t n;
     std::size_t budget;
-    double far;
-    double near;
+    double far_sq;
+    double near_sq;
     std::vector<char> kept;
     std::vector<char> covered;
     std::vector<double> range_gain;
@@ -156,8 +156,8 @@ struct Greedy::SequenceState {
 
     SequenceState(const Greedy &greedy, std::size_t limit)
         : g(greedy), n(g.m_trajectory.size()), budget(std::min(limit, n)),
-          far(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
-          near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)), kept(n, 0),
+          far_sq(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
+          near_sq(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)), kept(n, 0),
           covered(g.box_count(), 0), range_gain(n, 0.0), where_at_gain(n, 0.0),
           current_scores(g.m_probes.size()) {
         seq.reserve(budget);
@@ -191,14 +191,14 @@ struct Greedy::SequenceState {
             return;
         const auto [lo, hi] = g.probes_between(from, to);
         for (std::size_t p = lo; p < hi; ++p)
-            current_scores[p] = g.score_probe(p, from, to, near, far);
+            current_scores[p] = g.score_probe(p, from, to, near_sq, far_sq);
         for (std::size_t j = from + 1; j < to; ++j) {
             double gain = 0.0;
             for (std::size_t p = lo; p < hi; ++p) {
                 const double now = current_scores[p];
                 const double then = g.m_probes[p].t < static_cast<double>(g.m_trajectory.t[j])
-                                        ? g.score_probe(p, from, j, near, far)
-                                        : g.score_probe(p, j, to, near, far);
+                                        ? g.score_probe(p, from, j, near_sq, far_sq)
+                                        : g.score_probe(p, j, to, near_sq, far_sq);
                 gain += then - now;
             }
             where_at_gain[j] = gain * g.m_probe_weight;
@@ -259,8 +259,8 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
     if (budget <= 2 || n <= 2)
         return sequence(limit, fill);
 
-    const double shape_far = m_max_shape * m_max_shape * (1.0 + 1e-12);
-    const double shape_near = m_min_shape * m_min_shape * (1.0 - 1e-12);
+    const double shape_far_sq = m_max_shape * m_max_shape * (1.0 + 1e-12);
+    const double shape_near_sq = m_min_shape * m_min_shape * (1.0 - 1e-12);
     const auto arc = m_objective.arc(m_index);
     const double total_len = arc[n - 1];
 
@@ -271,12 +271,12 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
         double split_max_sq, split_rms_num, split_arc_shape_num;
     };
     auto make_seg = [&](std::size_t a, std::size_t c) {
-        const auto sg = eval_seg_geom(arc, a, c, shape_near, shape_far);
+        const auto sg = eval_seg_geom(arc, a, c, shape_near_sq, shape_far_sq);
         ActiveSeg seg{a,        c,         sg.max_sq,  sg.rms_num,      sg.arc_shape_num,
                       sg.worst, sg.max_sq, sg.rms_num, sg.arc_shape_num};
         if (sg.worst > a && sg.worst < c) {
-            const auto g1 = eval_seg_geom(arc, a, sg.worst, shape_near, shape_far);
-            const auto g2 = eval_seg_geom(arc, sg.worst, c, shape_near, shape_far);
+            const auto g1 = eval_seg_geom(arc, a, sg.worst, shape_near_sq, shape_far_sq);
+            const auto g2 = eval_seg_geom(arc, sg.worst, c, shape_near_sq, shape_far_sq);
             seg.split_max_sq = std::max(g1.max_sq, g2.max_sq);
             seg.split_rms_num = g1.rms_num + g2.rms_num;
             seg.split_arc_shape_num = g1.arc_shape_num + g2.arc_shape_num;
@@ -349,8 +349,8 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
                 ++s;
             if (s < active.size()) {
                 const auto &seg = active[s];
-                const auto g1 = eval_seg_geom(arc, seg.a, rw_j, shape_near, shape_far);
-                const auto g2 = eval_seg_geom(arc, rw_j, seg.c, shape_near, shape_far);
+                const auto g1 = eval_seg_geom(arc, seg.a, rw_j, shape_near_sq, shape_far_sq);
+                const auto g2 = eval_seg_geom(arc, rw_j, seg.c, shape_near_sq, shape_far_sq);
                 const double new_max = std::max(s == max_idx ? std::max(0.0, max2) : max1,
                                                 std::max(g1.max_sq, g2.max_sq));
                 const double new_rms = sum_rms - seg.rms_num + g1.rms_num + g2.rms_num;
@@ -391,10 +391,10 @@ struct Greedy::LocalContext {
     std::size_t n = 0;
     std::size_t b = 0;
     std::size_t segs = 0;
-    double far = 0.0;
-    double near = 0.0;
-    double shape_far = 0.0;
-    double shape_near = 0.0;
+    double far_sq = 0.0;
+    double near_sq = 0.0;
+    double shape_far_sq = 0.0;
+    double shape_near_sq = 0.0;
     double arc_scale = 0.0;
     std::span<const double> arc;
     std::vector<char> is_kept;
@@ -412,10 +412,10 @@ struct Greedy::LocalContext {
     LocalContext(const Greedy &greedy, std::span<const std::size_t> kept_set,
                  std::span<const double> range_weights, double range_scale)
         : g(greedy), kept(kept_set), n(g.m_trajectory.size()), b(kept_set.size()), segs(b - 1),
-          far(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
-          near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)),
-          shape_far(g.m_max_shape * g.m_max_shape * (1.0 + 1e-12)),
-          shape_near(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)),
+          far_sq(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
+          near_sq(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)),
+          shape_far_sq(g.m_max_shape * g.m_max_shape * (1.0 + 1e-12)),
+          shape_near_sq(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)),
           arc(g.m_objective.arc(g.m_index)), is_kept(n, 0), live_box_weight(g.box_count(), 0.0),
           uncovered_gain(n, 0.0), sole_boxes(b), seg_err(segs, 0.0), seg_rms(segs, 0.0),
           seg_arc_shape(segs, 0.0), seg_wa_score(segs, 0.0), worst_pt(segs, n), seg_order(segs),
@@ -473,7 +473,7 @@ struct Greedy::LocalContext {
     }
 
     double score_on(std::size_t p, std::size_t from, std::size_t to) const {
-        return g.score_probe(p, from, to, near, far);
+        return g.score_probe(p, from, to, near_sq, far_sq);
     }
 
     std::pair<std::size_t, std::size_t> probes_between(std::size_t from, std::size_t to) const {
@@ -489,7 +489,7 @@ struct Greedy::LocalContext {
     }
 
     SegGeom seg_geom(std::size_t from, std::size_t to) const {
-        return g.eval_seg_geom(arc, from, to, shape_near, shape_far);
+        return g.eval_seg_geom(arc, from, to, shape_near_sq, shape_far_sq);
     }
 
     std::size_t rdp_peak(std::size_t from, std::size_t to) const {
@@ -580,11 +580,12 @@ struct Greedy::LocalContext {
 
     // Range gain is evaluated at every point. For long intervals with many probes,
     // sample where-at gain first, then scan around the best sample.
-    IntervalScan scan_interval(std::size_t start_idx, std::size_t end_idx,
-                               double base_where_at_score, double min_joint_gain = kMinGain,
-                               std::size_t initial_joint_idx = std::size_t(-1),
-                               std::span<const double> extra_gain = {}) const {
-        if (initial_joint_idx == std::size_t(-1))
+    IntervalScan
+    scan_interval(std::size_t start_idx, std::size_t end_idx, double base_where_at_score,
+                  double min_joint_gain = kMinGain,
+                  std::size_t initial_joint_idx = std::numeric_limits<std::size_t>::max(),
+                  std::span<const double> extra_gain = {}) const {
+        if (initial_joint_idx == std::numeric_limits<std::size_t>::max())
             initial_joint_idx = n;
         const auto &trajectory = g.m_trajectory;
         const auto [first_probe, past_last_probe] = probes_between(start_idx, end_idx);

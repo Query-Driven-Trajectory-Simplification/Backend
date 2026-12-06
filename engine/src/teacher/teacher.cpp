@@ -1,6 +1,6 @@
 #include "backend/engine/teacher/teacher.hpp"
 
-#include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/selection/rdp.hpp"
@@ -73,11 +73,11 @@ class CandidateMaker {
             return selection::simplify_trajectory(m_original, AlgorithmType::UNIFORM, budget);
         switch (candidate) {
         case kRdp:
-            return simplify(AlgorithmType::RDP, budget);
+            return prefix(sequence_of(AlgorithmType::RDP), budget);
         case kSed:
-            return simplify(AlgorithmType::SED, budget);
+            return prefix(sequence_of(AlgorithmType::SED), budget);
         case kUniform:
-            return simplify(AlgorithmType::UNIFORM, budget);
+            return selection::simplify_trajectory(m_original, AlgorithmType::UNIFORM, budget);
         case kGreedy:
             return prefix(greedy_sequence(), budget);
         case kGreedyJoint:
@@ -100,11 +100,6 @@ class CandidateMaker {
             cached = type == AlgorithmType::RDP ? selection::rdp::sequence(m_original, m_cap)
                                                 : selection::sed::sequence(m_original, m_cap);
         return *cached;
-    }
-    std::vector<std::size_t> simplify(AlgorithmType type, std::size_t b) {
-        if (type == AlgorithmType::UNIFORM)
-            return selection::simplify_trajectory(m_original, type, b);
-        return prefix(sequence_of(type), b);
     }
     static std::vector<std::size_t> prefix(const std::vector<std::size_t> &sequence,
                                            std::size_t b) {
@@ -907,8 +902,7 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 
     const auto &db = m_db;
     const auto &objective = m_objective;
-    const auto equal_budgets = allocation::create_trajectory_budgets(
-        db, allocation::AllocatorType::SizeProportional, total_budget, 0.0);
+    const auto equal_budgets = allocation::proportional_budget(db, total_budget, 0.0);
     // About 4x the mean interior budget, at least 6, never below the equal share
     const double mean_interior =
         static_cast<double>(total_budget - 2 * db.size()) / static_cast<double>(db.size());
@@ -997,8 +991,7 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 }
 
 std::vector<Arm> Teacher::single_recipes(std::size_t total_budget) const {
-    const auto budgets = allocation::create_trajectory_budgets(
-        m_db, allocation::AllocatorType::SizeProportional, total_budget, 0.0);
+    const auto budgets = allocation::proportional_budget(m_db, total_budget, 0.0);
     Makers makers(m_db.size());
     const auto candidates = make_candidates(m_objective, budgets, budgets, makers);
     std::vector<Arm> arms;

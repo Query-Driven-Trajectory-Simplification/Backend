@@ -19,17 +19,18 @@ struct RangeEvaluation {
 
 // Requires point-subset simplification of the database used to generate the references,
 // with the same trajectory order. Removing points cannot introduce new range matches.
-RangeEvaluation evaluate_range(const core::TrajectoryDb &compressed,
+RangeEvaluation evaluate_range(const core::TrajectoryDb &simplified,
                                std::span<const query::RangeQuery> queries);
 
 } // namespace evaluator
 
 namespace evaluator::range {
 
-// Share of original that also appears in simplified. NaN if original is empty.
+// Share of original that also appears in simplified (original must be sorted). NaN if original is
+// empty.
 double recall(const std::vector<std::size_t> &original, const std::vector<std::size_t> &simplified);
 
-// F1 over trajectory membership; NaN when both result sets are empty.
+// F1 over trajectory membership (original must be sorted); NaN when both result sets are empty.
 double f1(const std::vector<std::size_t> &original, const std::vector<std::size_t> &simplified);
 
 } // namespace evaluator::range

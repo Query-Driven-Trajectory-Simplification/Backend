@@ -158,7 +158,7 @@ class Objective {
 
     // Exact J_T, from the kept sets or from their metrics
     double total(const KeptPointsPerTrajectory &kept) const;
-    double total(const Terms &metrics) const;
+    double total(const Terms &values) const;
     // simplification_bound of candidate against original i, with i's edge lengths cached
     double deviation(std::size_t i, const core::TrajectoryView &candidate) const;
     DeviationProfile deviation_profile(std::size_t i, const core::TrajectoryView &candidate) const;
@@ -226,9 +226,9 @@ class Objective {
     void bracket_pairs(std::span<const std::uint32_t> pair_i,
                        std::span<const std::uint32_t> pair_j);
 
-    // Knn slot left 0. profile == nullptr: computed here if needed
+    // Knn slot left 0. provided_profile == nullptr: computed here if needed
     Terms raw_separable(std::size_t i, const core::TrajectoryView &candidate,
-                        const DeviationProfile *profile = nullptr) const;
+                        const DeviationProfile *provided_profile = nullptr) const;
     void fill_shape_margin(std::size_t i, const DeviationProfile &profile, Terms &terms) const;
     double independent_sum(const IndependentScore &score, double knn) const;
     double join_metric(std::span<const core::TrajectoryView> state) const;
@@ -271,6 +271,8 @@ class Objective {
     Terms m_scale{};                          // weight / (weight sum * (1 - floor))
     std::vector<double> m_endpoint_separable; // scaled separable terms, endpoints only
 };
+
+static_assert(Objective::TermCount == kTermCount);
 
 // Exact range macro F1 under one-at-a-time changes. A subset of original samples cannot add
 // false positives, so each box's F1 is 2 * found / (reference size + found).
@@ -334,17 +336,17 @@ class JoinState {
     double metric() const; // as Objective's join metric
 
   private:
-    bool counted(std::size_t t, std::size_t found) const;
-    double f1(std::size_t t, std::size_t hits, std::size_t found) const;
+    bool counted(std::size_t qslot, std::size_t found) const;
+    double f1(std::size_t qslot, std::size_t hits, std::size_t found) const;
     template <typename MatchedAt> double gain_from(std::size_t i, MatchedAt &&matched_at) const;
     void update_slot(const JoinLink &link, long delta, std::span<double> sum,
                      std::span<long> n_counted) const;
-    // The query's counts: link.other queries i
-    std::size_t count(const JoinLink &link) const {
+    // The query's slot index: link.other queries i
+    std::size_t query_slot(const JoinLink &link) const {
         return m_objective.slot(link.other, link.term);
     }
     // Where the outcome of i's link is stored: the direction with i compressed
-    std::size_t slot(std::size_t i, const JoinLink &link) const {
+    std::size_t pair_slot(std::size_t i, const JoinLink &link) const {
         return 2 * std::size_t{link.pair} + (i > link.other);
     }
 

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+
 namespace core {
 
 TrajectoryDb::TrajectoryDb(std::vector<std::uint64_t> offsets,
@@ -40,8 +41,7 @@ TrajectoryDb::TrajectoryDb(std::vector<std::uint64_t> offsets,
         ys[k] = p.y;
     }
 
-    // For each trajectory it goes throguh all its points
-    // and keeps min/max of x and y coordinates seen
+    // Compute each trajectory's axis-aligned bounding box in projected coordinates.
     constexpr double inf = std::numeric_limits<double>::infinity();
     m_boxes.resize(size());
     for (std::size_t i = 0; i < size(); ++i) {

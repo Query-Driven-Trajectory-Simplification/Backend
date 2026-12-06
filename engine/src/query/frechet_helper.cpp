@@ -9,17 +9,19 @@
 
 namespace query {
 
-double squared_box_extent_lower_bound(const core::TrajectoryView &query,
-                                      const core::TrajectoryView &reference) {
-    if (query.size() == 0 || reference.size() == 0) {
+double squared_box_extent_lower_bound(const core::TrajectoryView &a,
+                                      const core::TrajectoryView &b) {
+    if (a.size() == 0 || b.size() == 0) {
         return std::numeric_limits<double>::infinity();
     }
-    const core::BoundingBox &a = query.bbox;
-    const core::BoundingBox &b = reference.bbox;
+    const core::BoundingBox &box_a = a.bbox;
+    const core::BoundingBox &box_b = b.bbox;
     // Every extreme coordinate in either trajectory must be matched to a point
     // in the other. This remains useful even when their boxes overlap.
-    const double dx = std::max(std::abs(a.x_min - b.x_min), std::abs(a.x_max - b.x_max));
-    const double dy = std::max(std::abs(a.y_min - b.y_min), std::abs(a.y_max - b.y_max));
+    const double dx =
+        std::max(std::abs(box_a.x_min - box_b.x_min), std::abs(box_a.x_max - box_b.x_max));
+    const double dy =
+        std::max(std::abs(box_a.y_min - box_b.y_min), std::abs(box_a.y_max - box_b.y_max));
     if (!std::isfinite(dx) || !std::isfinite(dy))
         return 0.0; // Views without a cached box use unbounded defaults.
     return std::max(dx * dx, dy * dy);
@@ -38,7 +40,7 @@ double get_squared_frechet_distance(const core::TrajectoryView &query,
     curr.resize(m);
     const double inf = std::numeric_limits<double>::infinity();
 
-    // Only cells below the current k-th distance can improve the answer. Track the
+    // Only cells below max_squared_dist can improve the answer. Track the
     // reachable span in each row instead of evaluating the entire n-by-m grid.
     double value = 0.0;
     std::size_t last = 0;

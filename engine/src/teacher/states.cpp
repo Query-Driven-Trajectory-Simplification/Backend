@@ -138,43 +138,43 @@ JoinState::JoinState(const Objective &objective, std::span<const core::Trajector
     for (std::size_t i = 0; i < n; ++i) {
         const auto links = objective.links(i);
         for (std::size_t k = 0; k < links.size(); ++k) {
-            m_matched[slot(i, links[k])] = outcome[i][k];
+            m_matched[pair_slot(i, links[k])] = outcome[i][k];
             if (outcome[i][k]) {
-                const std::size_t t = count(links[k]);
-                ++m_found[t];
-                m_hits[t] += links[k].positive;
+                const std::size_t qslot = query_slot(links[k]);
+                ++m_found[qslot];
+                m_hits[qslot] += links[k].positive;
             }
         }
     }
-    for (std::size_t t = 0; t < objective.slots(); ++t)
-        if (counted(t, m_found[t])) {
-            m_sum[t / n] += f1(t, m_hits[t], m_found[t]);
-            ++m_counted[t / n];
+    for (std::size_t qslot = 0; qslot < objective.slots(); ++qslot)
+        if (counted(qslot, m_found[qslot])) {
+            m_sum[qslot / n] += f1(qslot, m_hits[qslot], m_found[qslot]);
+            ++m_counted[qslot / n];
         }
 }
 
-bool JoinState::counted(std::size_t t, std::size_t found) const {
-    return found + m_objective.truth(t) != 0;
+bool JoinState::counted(std::size_t qslot, std::size_t found) const {
+    return found + m_objective.truth(qslot) != 0;
 }
 
-double JoinState::f1(std::size_t t, std::size_t hits, std::size_t found) const {
-    return detail::f1_of(hits, found, m_objective.truth(t));
+double JoinState::f1(std::size_t qslot, std::size_t hits, std::size_t found) const {
+    return detail::f1_of(hits, found, m_objective.truth(qslot));
 }
 
 void JoinState::update_slot(const JoinLink &link, long delta, std::span<double> sum,
                             std::span<long> n_counted) const {
-    const auto t = count(link);
-    const auto term = t / m_objective.db().size();
-    const auto old_found = m_found[t], old_hits = m_hits[t];
+    const auto qslot = query_slot(link);
+    const auto term = qslot / m_objective.db().size();
+    const auto old_found = m_found[qslot], old_hits = m_hits[qslot];
     const auto new_found = static_cast<std::size_t>(static_cast<long>(old_found) + delta);
     const auto new_hits =
         static_cast<std::size_t>(static_cast<long>(old_hits) + (link.positive ? delta : 0));
-    if (counted(t, old_found)) {
-        sum[term] -= f1(t, old_hits, old_found);
+    if (counted(qslot, old_found)) {
+        sum[term] -= f1(qslot, old_hits, old_found);
         --n_counted[term];
     }
-    if (counted(t, new_found)) {
-        sum[term] += f1(t, new_hits, new_found);
+    if (counted(qslot, new_found)) {
+        sum[term] += f1(qslot, new_hits, new_found);
         ++n_counted[term];
     }
 }
@@ -191,10 +191,10 @@ double JoinState::gain_from(std::size_t i, MatchedAt &&matched_at) const {
     std::ranges::copy(m_sum, sum.begin());
     std::ranges::copy(m_counted, n_counted.begin());
     bool changed = false;
-    // Each link of i has a distinct (link.other, link.term), hence a distinct query slot t.
+    // Each link of i has a distinct (link.other, link.term), hence a distinct query slot.
     for (std::size_t k = 0; k < links.size(); ++k) {
         const auto &link = links[k];
-        const bool now = m_matched[slot(i, link)];
+        const bool now = m_matched[pair_slot(i, link)];
         const bool then = matched_at(k, link);
         if (now == then)
             continue;
@@ -234,7 +234,7 @@ std::vector<char> JoinState::stored(std::size_t i) const {
     std::vector<char> matched;
     matched.reserve(links.size());
     for (const auto &link : links)
-        matched.push_back(m_matched[slot(i, link)]);
+        matched.push_back(m_matched[pair_slot(i, link)]);
     return matched;
 }
 
@@ -254,23 +254,23 @@ void JoinState::apply(const Proposal &proposal) {
         throw std::invalid_argument("join proposal: outcome count does not match links");
     for (std::size_t k = 0; k < links.size(); ++k) {
         const auto &link = links[k];
-        const bool now = m_matched[slot(i, link)];
+        const bool now = m_matched[pair_slot(i, link)];
         const bool then = proposal.matched[k];
         if (now == then)
             continue;
-        m_matched[slot(i, link)] = then;
+        m_matched[pair_slot(i, link)] = then;
         const long delta = then ? 1 : -1;
-        const auto t = count(link);
-        const auto term = t / m_objective.db().size();
-        if (counted(t, m_found[t])) {
-            m_sum[term] -= f1(t, m_hits[t], m_found[t]);
+        const auto qslot = query_slot(link);
+        const auto term = qslot / m_objective.db().size();
+        if (counted(qslot, m_found[qslot])) {
+            m_sum[term] -= f1(qslot, m_hits[qslot], m_found[qslot]);
             --m_counted[term];
         }
-        m_found[t] = static_cast<std::size_t>(static_cast<long>(m_found[t]) + delta);
+        m_found[qslot] = static_cast<std::size_t>(static_cast<long>(m_found[qslot]) + delta);
         if (link.positive)
-            m_hits[t] = static_cast<std::size_t>(static_cast<long>(m_hits[t]) + delta);
-        if (counted(t, m_found[t])) {
-            m_sum[term] += f1(t, m_hits[t], m_found[t]);
+            m_hits[qslot] = static_cast<std::size_t>(static_cast<long>(m_hits[qslot]) + delta);
+        if (counted(qslot, m_found[qslot])) {
+            m_sum[term] += f1(qslot, m_hits[qslot], m_found[qslot]);
             ++m_counted[term];
         }
     }

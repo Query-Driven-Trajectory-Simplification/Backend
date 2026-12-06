@@ -25,10 +25,10 @@ struct Workloads {
     std::span<const query::JoinWorkload> join_grid = {};
 };
 
-// Kendall's tau is in [-1, 1] and the others in [0, 1], or NaN if it could not be computed
-struct Scoretable {
+// Scores are in [0, 1], or NaN if a metric could not be computed.
+struct ScoreTable {
     KnnScores knn;
-    double range_recall;
+    double range_recall = std::numeric_limits<double>::quiet_NaN();
     WhereAtScores where_at;
     JoinScores join;
     double range_f1 = std::numeric_limits<double>::quiet_NaN();
@@ -36,7 +36,7 @@ struct Scoretable {
 };
 
 struct EvaluationResult {
-    Scoretable scores;
+    ScoreTable scores;
     std::vector<KnnAnswer> knn;
     std::vector<std::vector<std::int32_t>> range;
     std::vector<JoinPair> join;

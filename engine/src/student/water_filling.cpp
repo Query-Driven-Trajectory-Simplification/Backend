@@ -78,6 +78,11 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
                                                 std::span<const float> log_anchors) {
     const std::size_t num_trajs = lengths.size();
     const std::size_t num_anchors = log_anchors.size();
+    if (num_anchors < 2)
+        throw std::invalid_argument("discrete_water_filling: need at least 2 anchors");
+    if (marginal_curves.size() != num_trajs * num_anchors)
+        throw std::invalid_argument(
+            "discrete_water_filling: marginal_curves size does not match lengths * anchors");
     const auto anchor_steps = compute_anchor_steps(log_anchors);
 
     const double eta_star = bisect_water_level(

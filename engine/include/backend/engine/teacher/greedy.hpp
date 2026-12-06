@@ -95,7 +95,7 @@ class Greedy {
     std::span<const Objective::Probe> m_probes; // i's where-at probes, sorted by time
     double m_probe_weight = 0;                  // scaled J_T weight of each probe
     double m_min_tolerance = 0, m_max_tolerance = 0;
-    double m_min_shape, m_max_shape;
+    double m_min_shape = 0, m_max_shape = 0;
     double m_arc_shape_weight = 0; // scaled J_T weight of the arc-shape half of Shape
 };
 

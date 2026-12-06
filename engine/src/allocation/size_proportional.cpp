@@ -17,8 +17,7 @@ struct TrajectoryRatio {
     std::size_t budget;
     double weight;
 
-    // a/b < c/d  <=>  a*d < c*b
-    // Exact while the products stay below 2^53, so alpha = 1 gives the old integer results.
+    // a/b < c/d  <=>  a*d < c*b (exact while products stay below 2^53).
     bool operator<(const TrajectoryRatio &other) const {
         return static_cast<double>(budget) * other.weight <
                static_cast<double>(other.budget) * weight;
@@ -51,13 +50,12 @@ void distribute_leftovers(const std::vector<std::size_t> &sizes, std::size_t tot
     }
 }
 
-void take_back_from_overshoot(const std::vector<std::size_t> &sizes, std::size_t total_budget,
-                              std::size_t &allocated, std::vector<std::size_t> &budgets,
+void take_back_from_overshoot(std::size_t total_budget, std::size_t &allocated,
+                              std::vector<std::size_t> &budgets,
                               const std::vector<double> &weights) {
-
     std::priority_queue<TrajectoryRatio, std::vector<TrajectoryRatio>, std::less<TrajectoryRatio>>
         max_ratio;
-    for (std::size_t i = 0; i < sizes.size(); ++i) {
+    for (std::size_t i = 0; i < budgets.size(); ++i) {
         if (budgets[i] > kMinPointsPerTrajectory) {
             max_ratio.push({i, budgets[i], weights[i]});
         }
@@ -116,8 +114,7 @@ std::vector<std::size_t> proportional_budget(const core::TrajectoryDb &trajector
     std::vector<std::size_t> budgets(num_trajectories);
     std::size_t allocated = 0;
     for (std::size_t i = 0; i < num_trajectories; ++i) {
-        // Multiply before dividing: with alpha 1: every value is an exact integer, so the floor
-        // equals the old sizes[i] * total_budget / num_points
+        // Multiply before dividing so alpha = 1 matches exact integer division when within 2^53.
         const auto share =
             static_cast<std::size_t>(static_cast<double>(total_budget) * weights[i] / weight_sum);
         budgets[i] = std::clamp(share, kMinPointsPerTrajectory, sizes[i]);
@@ -125,7 +122,7 @@ std::vector<std::size_t> proportional_budget(const core::TrajectoryDb &trajector
     }
 
     if (allocated > total_budget) {
-        take_back_from_overshoot(sizes, total_budget, allocated, budgets, weights);
+        take_back_from_overshoot(total_budget, allocated, budgets, weights);
     } else if (allocated < total_budget) {
         distribute_leftovers(sizes, total_budget, allocated, budgets, weights);
     }

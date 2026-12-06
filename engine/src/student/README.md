@@ -70,6 +70,7 @@ nearest pool point (5 seeds, 2026-11-29, a row removed since).
 ## Run
 
 ```bash
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release
 cd student
 # develop on the pseudo split, then run the fresh seeds once
@@ -85,18 +86,18 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 
 | File | Contents |
 |---|---|
-| `range_sampler` | Sampled range boxes and per-trajectory uncovered lists |
-| `features` | The 15 features |
-| `candidate_pool` | The pool the selector chooses from |
-| `point_selection/pool_selector` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
-| `point_selection/prepared_pool` | `PoolScoringInputs` and `prepare_pool`: arc lengths, where-at probes and the range coverage model |
-| `point_selection/segment_scores` | `SegmentScores` of the segment between two knots (`detail`, internal) |
-| `point_selection/point_selection` | The selector applied to every trajectory (`select_points`) |
-| `student_model` | Model file and both MLPs |
-| `water_filling` | Stage 1 budgets from the curves: one price, then whole points |
-| `student` | `StudentInputs`, Stage 1 and Stage 2 predictions, and the full inference call |
-| `apps/student_tool.cpp` | export, score-presets, eval |
+| `engine/src/student/range_sampler.cpp` | Sampled range boxes and per-trajectory uncovered lists |
+| `engine/src/student/features.cpp` | The 15 features |
+| `engine/src/student/candidate_pool.cpp` | The pool the selector chooses from |
+| `engine/src/student/point_selection/pool_selector.cpp` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
+| `engine/src/student/point_selection/prepared_pool.cpp` | `PoolScoringInputs` and `prepare_pool`: arc lengths, where-at probes and the range coverage model |
+| `engine/src/student/point_selection/segment_scores.cpp` | `SegmentScores` of the segment between two knots (`detail`, internal) |
+| `engine/src/student/point_selection/point_selection.cpp` | The selector applied to every trajectory (`select_points`) |
+| `engine/src/student/student_model.cpp` | Model file loading and Stage 1 / Stage 2 MLP inference (`predict_marginal_curves`, `predict_selector_weights`) |
+| `engine/src/student/water_filling.cpp` | Stage 1 budgets from the curves: one price, then whole points |
+| `engine/src/student/student.cpp` | `StudentInputs`, `build_student_inputs`, `predict_budgets`, and `simplify_database` |
+| `engine/apps/student_tool.cpp` | `export`, `score-presets`, and `eval` subcommands |
 | `student/train_student.py` | Training: loads the export, runs both stages, writes the model |
 | `student/stage1.py`, `student/stage2.py` | Each stage's network and training |
-| `student/model_file.py`, `student/common.py` | The model file; what both stages use |
+| `student/model_file.py`, `student/common.py` | The model file; shared MLP helpers and training hyperparameters |
 | `student/run_full_benchmark.py` | The benchmark |

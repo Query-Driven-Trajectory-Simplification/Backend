@@ -9,7 +9,6 @@
 #include "objective_internal.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -210,7 +209,7 @@ namespace {
 
 // Ranked neighbours store knn_distance (upper bound on the 1 mm grid); twice that brackets the
 // true continuous distance from below
-constexpr double kRankedDistanceError = 2e-3;
+constexpr double kRankedDistanceError = 2.0 * detail::kKnnDistanceError;
 
 // The shortest RDP prefix of original within max_error, if it at least halves the points
 std::optional<std::vector<std::size_t>> coarse_copy(const core::TrajectoryView &original,
@@ -543,8 +542,8 @@ Objective::Terms Objective::raw_separable(std::size_t i, const core::TrajectoryV
                                           const DeviationProfile *provided_profile) const {
     Terms terms{};
     if (!m_sorted_probes[i].empty()) {
-        const double far = m_config.max_tolerance_m * m_config.max_tolerance_m * (1.0 + 1e-12);
-        const double near = m_config.min_tolerance_m * m_config.min_tolerance_m * (1.0 - 1e-12);
+        const double far_sq = m_config.max_tolerance_m * m_config.max_tolerance_m * (1.0 + 1e-12);
+        const double near_sq = m_config.min_tolerance_m * m_config.min_tolerance_m * (1.0 - 1e-12);
         const std::size_t last = candidate.size() - 1;
         const double t_first = static_cast<double>(candidate.t[0]);
         const double t_last = static_cast<double>(candidate.t[last]);
@@ -570,9 +569,9 @@ Objective::Terms Objective::raw_separable(std::size_t i, const core::TrajectoryV
             }
             const double dx = x - probe.x, dy = y - probe.y;
             const double sq = dx * dx + dy * dy;
-            if (sq <= near)
+            if (sq <= near_sq)
                 sum += 1.0;
-            else if (sq < far)
+            else if (sq < far_sq)
                 sum += ramp(std::sqrt(sq), m_config.min_tolerance_m, m_config.max_tolerance_m);
         }
         terms[WhereAt] = m_where_at_weight * sum / static_cast<double>(m_sorted_probes[i].size());

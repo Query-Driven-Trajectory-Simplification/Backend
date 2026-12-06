@@ -10,11 +10,11 @@ std::vector<geolife::Segment> split_by_time_gap(const geolife::Segment &segment,
 
     for (const auto &point : segment) {
         if (!current.empty() && point.t - current.back().t > max_gap_s) {
-            create_segment(gap_segments, current);
+            flush_segment(gap_segments, current);
         }
         current.push_back(point);
     }
-    create_segment(gap_segments, current);
+    flush_segment(gap_segments, current);
 
     return gap_segments;
 }
