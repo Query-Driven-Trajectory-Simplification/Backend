@@ -23,16 +23,17 @@ using core::KeptPointsPerTrajectory;
 // A kept set's coordinates, owned. Views are made on demand, so copies and moves stay safe
 class PreparedTrajectory {
   public:
+    PreparedTrajectory() = default;
     PreparedTrajectory(const core::TrajectoryView &original, std::span<const std::size_t> kept);
     // Invalidates earlier views
     void assign(const core::TrajectoryView &original, std::span<const std::size_t> kept);
     core::TrajectoryView view() const { return {m_id, m_t, {}, {}, m_x, m_y, m_box}; }
 
   private:
-    std::int32_t m_id;
+    std::int32_t m_id = 0;
     std::vector<std::int64_t> m_t;
     std::vector<double> m_x, m_y;
-    core::BoundingBox m_box;
+    core::BoundingBox m_box{};
 };
 
 class PreparedTrajectories {
@@ -170,7 +171,7 @@ class Objective {
     double scale(Term m) const { return m_scale[m]; }
 
     std::span<const JoinLink> links(std::size_t i) const { return m_links[i]; }
-    std::size_t pair_count() const { return m_pair_i.size(); }
+    std::size_t pair_count() const { return m_pair_count; }
     std::size_t positive_count() const { return m_positive_count; }
     std::size_t slot(std::size_t t, std::size_t term) const { return t + term * m_db.size(); }
     std::size_t slots() const { return m_truth.size(); }
@@ -184,6 +185,9 @@ class Objective {
         std::uint32_t box;
         double weight; // marginal macro F1 of covering i with every other reference covered
     };
+    struct Probe {
+        double t, x, y;
+    };
     // Marginal macro F1 of covering i, holding all other trajectories fixed (empty = original).
     // RangeState::weights reuses its counts when scoring many candidates against one state.
     std::vector<double> range_weights(std::size_t i,
@@ -192,7 +196,8 @@ class Objective {
     const TeacherWorkloads &workloads() const { return m_workloads; }
     const ObjectiveConfig &config() const { return m_config; }
     std::span<const RangeMembership> boxes(std::size_t i) const { return m_range[i]; }
-    std::span<const std::uint32_t> probes(std::size_t i) const { return m_probes[i]; } // where-at
+    // Where-at probes for trajectory i, sorted by timestamp t
+    std::span<const Probe> probes(std::size_t i) const { return m_sorted_probes[i]; }
     double where_at_weight() const { return m_where_at_weight; }
     std::span<const double> segments(std::size_t i) const { return m_segments[i]; }
 
@@ -217,7 +222,8 @@ class Objective {
     // d(query, original) and deviation bounding d(original, candidate); nullopt if it does not
     std::optional<bool> certify(double lower, double upper, double deviation, double cutoff) const;
     // m_pair_lower and m_pair_upper, once per pair across terms
-    void bracket_pairs();
+    void bracket_pairs(std::span<const std::uint32_t> pair_i,
+                       std::span<const std::uint32_t> pair_j);
 
     // Knn slot left 0. profile == nullptr: computed here if needed
     Terms raw_separable(std::size_t i, const core::TrajectoryView &candidate,
@@ -235,29 +241,23 @@ class Objective {
     std::vector<std::vector<KnnMembership>> m_knn_outside; // ranked outsiders per trajectory
     double m_knn_weight = 0;                               // 1 / (k * valid queries)
     std::vector<std::vector<RangeMembership>> m_range;
-    std::size_t m_scored_boxes = 0; // boxes with a nonempty reference
-    struct Probe {
-        double t, x, y;
-    };
-    std::vector<std::vector<std::uint32_t>> m_probes; // where-at query indices per trajectory
-    std::vector<std::vector<Probe>> m_sorted_probes;  // same probes, sorted by t for linear scan
-    double m_where_at_weight = 0;                     // 1 / trajectories with probes
-    double m_shape_weight = 0;                        // 1 / trajectories
-    std::vector<std::vector<double>> m_margins;       // per trajectory, one per kNN membership
-    double m_margin_weight = 0;                       // 1 / kNN margin memberships
+    std::size_t m_scored_boxes = 0;                  // boxes with a nonempty reference
+    std::vector<std::vector<Probe>> m_sorted_probes; // where-at probes per trajectory, sorted by t
+    double m_where_at_weight = 0;                    // 1 / trajectories with probes
+    double m_shape_weight = 0;                       // 1 / trajectories
+    std::vector<std::vector<double>> m_margins;      // per trajectory, one per kNN membership
+    double m_margin_weight = 0;                      // 1 / kNN margin memberships
     std::vector<std::vector<double>>
         m_join_margins;              // per trajectory, ranked neighbours within 2*eps
     double m_join_margin_weight = 0; // 1 / join margin memberships
 
-    std::vector<std::uint32_t> m_pair_i, m_pair_j; // pairs used, positives first
-    std::vector<std::uint8_t> m_pair_term;
     // Per pair, a bracket on the originals' continuous distance; 0, infinity if unknown
     std::vector<double> m_pair_lower, m_pair_upper;
     std::vector<double> m_eps; // threshold of each join term
+    std::size_t m_pair_count = 0;
     std::size_t m_positive_count = 0;
     std::vector<std::vector<JoinLink>> m_links; // per trajectory
     std::vector<std::size_t> m_truth;           // positives per slot
-    std::vector<std::size_t> m_with_truth;      // per join term, slots with any positive
     std::vector<double> m_join_floor;           // per join term, macro F1 with endpoints only
     std::vector<double> m_join_weight;          // per join term, 1 / (terms * (1 - floor))
 
@@ -288,6 +288,8 @@ class RangeState {
     double gain(std::size_t i, const core::TrajectoryView &candidate) const;
     // Which of i's boxes the candidate covers; independent of the state
     std::vector<char> coverage(std::size_t i, const core::TrajectoryView &candidate) const;
+    // i's current box coverage in boxes(i) order
+    std::vector<char> stored(std::size_t i) const;
     Proposal propose(std::size_t i, std::vector<char> covered) const;
     // A proposal is valid until the next apply()
     void apply(const Proposal &proposal);
@@ -296,6 +298,7 @@ class RangeState {
 
   private:
     double f1(std::size_t box, std::size_t found) const;
+    template <typename CoveredAt> double gain_from(std::size_t i, CoveredAt &&covered_at) const;
     const Objective &m_objective;
     std::vector<std::size_t> m_found;
     std::vector<std::vector<char>> m_covered;
@@ -322,6 +325,8 @@ class JoinState {
     double gain(std::size_t i, const core::TrajectoryView &candidate, double &own_error) const;
     // Outcomes of i's links with i as candidate, in links(i) order. They do not depend on the state
     std::vector<char> outcomes(std::size_t i, const core::TrajectoryView &candidate) const;
+    // i's current link outcomes in links(i) order
+    std::vector<char> stored(std::size_t i) const;
     Proposal propose(std::size_t i, std::vector<char> matched) const;
     void apply(const Proposal &proposal);
 
@@ -330,6 +335,7 @@ class JoinState {
   private:
     bool counted(std::size_t t, std::size_t found) const;
     double f1(std::size_t t, std::size_t hits, std::size_t found) const;
+    template <typename MatchedAt> double gain_from(std::size_t i, MatchedAt &&matched_at) const;
     void update_slot(const JoinLink &link, long delta, std::span<double> sum,
                      std::span<long> n_counted) const;
     // The query's counts: link.other queries i

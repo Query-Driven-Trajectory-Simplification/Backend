@@ -1301,7 +1301,7 @@ TEST_F(TeacherTest, GreedyJointSequencePreservesInvariantsAndMatchesShapeMargin)
         const auto orig = db.trajectory(i);
         const teacher::Greedy greedy(obj, i);
         const auto rdp_seq = selection::rdp::sequence(orig, 12);
-        const auto seq = greedy.joint_sequence(12, obj, i, obj.segments(i), rdp_seq);
+        const auto seq = greedy.joint_sequence(12, rdp_seq);
         ASSERT_EQ(seq.size(), 12u);
         auto sorted = seq;
         std::ranges::sort(sorted);

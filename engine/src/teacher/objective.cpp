@@ -6,6 +6,7 @@
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
 #include "backend/engine/selection/rdp.hpp"
+#include "objective_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,20 +62,6 @@ std::vector<core::TrajectoryView> PreparedTrajectories::views() const {
 
 namespace {
 
-double range_f1(std::size_t found, std::size_t expected) {
-    return 2.0 * static_cast<double>(found) / static_cast<double>(expected + found);
-}
-
-double range_marginal(std::size_t others, std::size_t expected, std::size_t scored) {
-    // F1(others + 1) - F1(others), avoiding subtraction of nearly equal values
-    const double denominator = static_cast<double>(expected + others);
-    return 2.0 * static_cast<double>(expected) /
-           (denominator * (denominator + 1.0) * static_cast<double>(scored));
-}
-
-constexpr std::size_t kMaxJoinTerms = 8;
-// Relative margin for certificates, far above the decision predicate's 1e-12 rounding slack
-constexpr double kCertificateMargin = 1e-9;
 // Deviation of the coarse copies that pre-screen tests against originals
 constexpr double kCoarseM = 5.0;
 
@@ -217,8 +204,6 @@ DeviationProfile simplification_profile(const core::TrajectoryView &original,
 
 namespace {
 
-// Cached kNN distances are upper bounds on a fixed millimetre grid.
-constexpr double kKnnDistanceError = query::kKnnResolutionM;
 // Ranked neighbours store knn_distance (upper bound on the 1 mm grid); twice that brackets the
 // true continuous distance from below
 constexpr double kRankedDistanceError = 2e-3;
@@ -253,19 +238,6 @@ std::optional<std::vector<std::size_t>> coarse_copy(const core::TrajectoryView &
         (within(mid) ? hi : lo) = mid;
     }
     return prefix(hi);
-}
-
-double f1_of(std::size_t hits, std::size_t found, std::size_t expected) {
-    return 2.0 * static_cast<double>(hits) / static_cast<double>(found + expected);
-}
-
-// The join metric from each term's sum of F1 over its counted slots
-double mean_f1(const Objective &objective, std::span<const double> sum,
-               std::span<const long> counted) {
-    std::array<double, kMaxJoinTerms> f1s{};
-    for (std::size_t k = 0; k < sum.size(); ++k)
-        f1s[k] = counted[k] ? sum[k] / static_cast<double>(counted[k]) : 0.0;
-    return objective.join_value(std::span(f1s).first(sum.size()));
 }
 
 } // namespace
@@ -362,27 +334,20 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     for (std::size_t b = 0; b < workloads.range.queries.size(); ++b) {
         const auto &ref = workloads.range.queries[b].reference;
         for (const auto i : ref)
-            m_range[i].push_back({static_cast<std::uint32_t>(b),
-                                  range_marginal(ref.size() - 1, ref.size(), m_scored_boxes)});
+            m_range[i].push_back(
+                {static_cast<std::uint32_t>(b),
+                 detail::range_marginal(ref.size() - 1, ref.size(), m_scored_boxes)});
     }
 
-    // Where-at: probes per trajectory, plus a time-sorted copy for linear scoring
-    m_probes.resize(n);
-    for (std::size_t k = 0; k < workloads.where_at.queries.size(); ++k)
-        m_probes[workloads.where_at.queries[k].trajectory_index].push_back(
-            static_cast<std::uint32_t>(k));
+    // Where-at: probes per trajectory, sorted by t for linear scoring
     m_sorted_probes.resize(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        auto &sorted = m_sorted_probes[i];
-        sorted.reserve(m_probes[i].size());
-        for (const auto k : m_probes[i]) {
-            const auto &probe = workloads.where_at.queries[k];
-            sorted.push_back({probe.t, probe.reference.x, probe.reference.y});
-        }
+    for (const auto &probe : workloads.where_at.queries)
+        m_sorted_probes[probe.trajectory_index].push_back(
+            {probe.t, probe.reference.x, probe.reference.y});
+    for (auto &sorted : m_sorted_probes)
         std::ranges::sort(sorted, {}, &Probe::t);
-    }
     const auto with_probes =
-        std::ranges::count_if(m_probes, [](auto &probes) { return !probes.empty(); });
+        std::ranges::count_if(m_sorted_probes, [](const auto &probes) { return !probes.empty(); });
     m_where_at_weight = with_probes ? 1.0 / static_cast<double>(with_probes) : 0.0;
 
     // Join terms: join_eps_m, then the extra thresholds. Pairs are stored positives first, then
@@ -396,7 +361,7 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
         terms.push_back({&extra.positives, &extra.negatives});
         m_eps.push_back(extra.eps_m);
     }
-    if (terms.size() > kMaxJoinTerms)
+    if (terms.size() > detail::kMaxJoinTerms)
         throw std::invalid_argument("objective: too many join terms");
     m_join_margins.resize(n);
     if (config.term_weights[Margin] > 0 && workloads.ranked.size() == n) {
@@ -414,14 +379,14 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
         m_join_margin_weight =
             join_memberships > 0 ? 1.0 / static_cast<double>(join_memberships) : 0.0;
     }
+    std::vector<std::uint32_t> pair_i, pair_j;
     m_links.resize(n);
     m_truth.assign(n * terms.size(), 0);
     auto add = [&](const JoinPair &join_pair, bool positive, std::size_t term) {
-        const auto pair = static_cast<std::uint32_t>(m_pair_i.size());
+        const auto pair = static_cast<std::uint32_t>(pair_i.size());
         const auto k = static_cast<std::uint8_t>(term);
-        m_pair_i.push_back(join_pair.i);
-        m_pair_j.push_back(join_pair.j);
-        m_pair_term.push_back(k);
+        pair_i.push_back(join_pair.i);
+        pair_j.push_back(join_pair.j);
         m_links[join_pair.i].push_back({join_pair.j, pair, positive, k});
         m_links[join_pair.j].push_back({join_pair.i, pair, positive, k});
         if (positive) {
@@ -432,13 +397,14 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     for (std::size_t k = 0; k < terms.size(); ++k)
         for (const auto &join_pair : *terms[k].positives)
             add(join_pair, true, k);
-    m_positive_count = m_pair_i.size();
+    m_positive_count = pair_i.size();
     for (std::size_t k = 0; k < terms.size(); ++k)
         for (const auto &join_pair : *terms[k].negatives)
             add(join_pair, false, k);
-    m_with_truth.assign(terms.size(), 0);
+    m_pair_count = pair_i.size();
+    std::vector<std::size_t> with_truth(terms.size(), 0);
     for (std::size_t t = 0; t < m_truth.size(); ++t)
-        m_with_truth[t / n] += m_truth[t] > 0;
+        with_truth[t / n] += m_truth[t] > 0;
 
     m_segments.resize(n);
     core::parallel_for(n, [&](std::size_t i) {
@@ -450,9 +416,7 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     });
 
     // Coarse copies, to pre-screen tests against originals
-    m_coarse.reserve(n);
-    for (std::size_t i = 0; i < n; ++i)
-        m_coarse.emplace_back(db.trajectory(i), std::vector<std::size_t>{});
+    m_coarse.resize(n);
     m_coarse_error.assign(n, -1.0);
     core::parallel_for(n, [&](std::size_t i) {
         const auto original = db.trajectory(i);
@@ -462,16 +426,16 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
         }
     });
 
-    bracket_pairs();
+    bracket_pairs(pair_i, pair_j);
 
     // Floors: endpoints only, partners included, like the J4 floor. Each join term has its own,
     // so the join metric is 0 there. Terms without true pairs are left out, as J4 skips NaNs
     const auto endpoints = core::endpoints_only(db);
     m_join_floor = join_f1s(PreparedTrajectories(db, endpoints).views());
-    const auto active = std::ranges::count_if(m_with_truth, [](auto count) { return count > 0; });
+    const auto active = std::ranges::count_if(with_truth, [](auto count) { return count > 0; });
     m_join_weight.assign(terms.size(), 0.0);
     for (std::size_t k = 0; k < terms.size(); ++k) {
-        if (m_with_truth[k] == 0)
+        if (with_truth[k] == 0)
             continue;
         if (m_join_floor[k] >= 1.0)
             throw std::runtime_error(
@@ -493,26 +457,27 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     });
 }
 
-void Objective::bracket_pairs() {
+void Objective::bracket_pairs(std::span<const std::uint32_t> pair_i,
+                              std::span<const std::uint32_t> pair_j) {
     // Each pair's originals, once per pair across terms: the discrete distance bounds the
     // continuous one from above (exact below the largest threshold), Hausdorff from below
-    m_pair_lower.assign(m_pair_i.size(), 0.0);
-    m_pair_upper.assign(m_pair_i.size(), std::numeric_limits<double>::infinity());
-    std::vector<std::uint32_t> order(m_pair_i.size());
+    m_pair_lower.assign(pair_i.size(), 0.0);
+    m_pair_upper.assign(pair_i.size(), std::numeric_limits<double>::infinity());
+    std::vector<std::uint32_t> order(pair_i.size());
     std::iota(order.begin(), order.end(), 0u);
     std::ranges::sort(order, [&](std::uint32_t a, std::uint32_t b) {
-        return std::pair{m_pair_i[a], m_pair_j[a]} < std::pair{m_pair_i[b], m_pair_j[b]};
+        return std::pair{pair_i[a], pair_j[a]} < std::pair{pair_i[b], pair_j[b]};
     });
     std::vector<std::size_t> starts;
     for (std::size_t r = 0; r < order.size(); ++r)
-        if (r == 0 || m_pair_i[order[r]] != m_pair_i[order[r - 1]] ||
-            m_pair_j[order[r]] != m_pair_j[order[r - 1]])
+        if (r == 0 || pair_i[order[r]] != pair_i[order[r - 1]] ||
+            pair_j[order[r]] != pair_j[order[r - 1]])
             starts.push_back(r);
     const double largest = *std::ranges::max_element(m_eps);
     const double cutoff = largest * largest;
     core::parallel_for(starts.size(), [&](std::size_t s) {
         const auto first = order[starts[s]];
-        const auto a = m_db.trajectory(m_pair_i[first]), b = m_db.trajectory(m_pair_j[first]);
+        const auto a = m_db.trajectory(pair_i[first]), b = m_db.trajectory(pair_j[first]);
         std::vector<double> prev, curr;
         const double squared = query::get_squared_frechet_distance(a, b, cutoff, prev, curr);
         const double upper =
@@ -531,9 +496,9 @@ void Objective::bracket_pairs() {
 std::optional<bool> Objective::certify(double lower, double upper, double deviation,
                                        double cutoff) const {
     // |d(query, candidate) - d(query, original)| <= d(original, candidate) <= deviation
-    if (upper + deviation <= cutoff * (1.0 - kCertificateMargin))
+    if (upper + deviation <= cutoff * (1.0 - detail::kCertificateMargin))
         return true;
-    if (lower - deviation > cutoff * (1.0 + kCertificateMargin))
+    if (lower - deviation > cutoff * (1.0 + detail::kCertificateMargin))
         return false;
     return std::nullopt;
 }
@@ -556,10 +521,10 @@ bool Objective::original_within(std::size_t j, const core::TrajectoryView &candi
         const double error = m_coarse_error[j];
         if (radius - error > 0 &&
             query::continuous_frechet_within(coarse, candidate,
-                                             (radius - error) * (1.0 - kCertificateMargin)))
+                                             (radius - error) * (1.0 - detail::kCertificateMargin)))
             return true;
-        if (!query::continuous_frechet_within(coarse, candidate,
-                                              (radius + error) * (1.0 + kCertificateMargin)))
+        if (!query::continuous_frechet_within(
+                coarse, candidate, (radius + error) * (1.0 + detail::kCertificateMargin)))
             return false;
     }
     return query::continuous_frechet_within(m_db.trajectory(j), candidate, radius);
@@ -681,7 +646,7 @@ std::vector<double> Objective::range_weights(std::size_t i,
         for (const auto j : q.reference)
             if (j != i && (partners.empty() || query::intersects(partners[j], q.box)))
                 ++others;
-        weights.push_back(range_marginal(others, q.reference.size(), m_scored_boxes));
+        weights.push_back(detail::range_marginal(others, q.reference.size(), m_scored_boxes));
     }
     return weights;
 }
@@ -799,7 +764,7 @@ std::vector<double> Objective::join_f1s(std::span<const core::TrajectoryView> st
     std::vector<std::size_t> counted(m_eps.size(), 0);
     for (std::size_t t = 0; t < m_truth.size(); ++t)
         if (found[t] + m_truth[t] != 0) {
-            f1s[t / m_db.size()] += f1_of(hits[t], found[t], m_truth[t]);
+            f1s[t / m_db.size()] += detail::f1_of(hits[t], found[t], m_truth[t]);
             ++counted[t / m_db.size()];
         }
     for (std::size_t k = 0; k < f1s.size(); ++k)
@@ -810,8 +775,11 @@ std::vector<double> Objective::join_f1s(std::span<const core::TrajectoryView> st
 Objective::Terms Objective::metrics(const KeptPointsPerTrajectory &kept) const {
     if (kept.size() != m_db.size())
         throw std::invalid_argument("objective: one kept set per trajectory needed");
-    const PreparedTrajectories prepared(m_db, kept);
-    const auto views = prepared.views();
+    const auto compressed = core::materialize(m_db, kept);
+    std::vector<core::TrajectoryView> views;
+    views.reserve(kept.size());
+    for (std::size_t i = 0; i < kept.size(); ++i)
+        views.push_back(compressed.trajectory(i));
     std::vector<Terms> per(kept.size());
     core::parallel_for(kept.size(), [&](std::size_t i) { per[i] = raw_separable(i, views[i]); });
     Terms total{};
@@ -820,7 +788,7 @@ Objective::Terms Objective::metrics(const KeptPointsPerTrajectory &kept) const {
             total[m] += terms[m];
     total[Range] = RangeState(*this, views).metric();
     total[Join] = join_metric(views);
-    total[Knn] = knn_recall(core::materialize(m_db, kept));
+    total[Knn] = knn_recall(compressed);
     return total;
 }
 
@@ -857,571 +825,6 @@ double Objective::total(const Terms &values) const {
     for (std::size_t k = 0; k < TermCount; ++k)
         sum += m_scale[k] * (values[k] - m_floor[k]);
     return sum;
-}
-
-RangeState::RangeState(const Objective &objective, std::span<const core::TrajectoryView> state)
-    : m_objective(objective), m_found(objective.workloads().range.queries.size(), 0),
-      m_covered(objective.db().size()) {
-    if (!state.empty() && state.size() != objective.db().size())
-        throw std::invalid_argument("range state: one view per trajectory needed");
-    core::parallel_for(objective.db().size(), [&](std::size_t i) {
-        const auto trajectory = state.empty() ? objective.db().trajectory(i) : state[i];
-        m_covered[i].reserve(objective.boxes(i).size());
-        for (const auto &membership : objective.boxes(i)) {
-            const auto &q = objective.workloads().range.queries[membership.box];
-            const bool covered = state.empty() || query::intersects(trajectory, q.box);
-            m_covered[i].push_back(covered);
-        }
-    });
-    for (std::size_t i = 0; i < objective.db().size(); ++i) {
-        const auto memberships = objective.boxes(i);
-        for (std::size_t k = 0; k < memberships.size(); ++k)
-            m_found[memberships[k].box] += m_covered[i][k];
-    }
-    for (std::size_t b = 0; b < m_found.size(); ++b)
-        if (!objective.workloads().range.queries[b].reference.empty()) {
-            ++m_scored;
-            m_sum += f1(b, m_found[b]);
-        }
-}
-
-double RangeState::f1(std::size_t box, std::size_t found) const {
-    return range_f1(found, m_objective.workloads().range.queries[box].reference.size());
-}
-
-RangeState::Proposal RangeState::propose(std::size_t i,
-                                         const core::TrajectoryView &candidate) const {
-    return propose(i, coverage(i, candidate));
-}
-
-double RangeState::gain(std::size_t i, const core::TrajectoryView &candidate) const {
-    if (!m_scored)
-        return 0.0;
-    const auto memberships = m_objective.boxes(i);
-    double change = 0.0;
-    for (std::size_t k = 0; k < memberships.size(); ++k) {
-        const auto b = memberships[k].box;
-        const bool now = m_covered[i][k];
-        const bool then =
-            query::intersects(candidate, m_objective.workloads().range.queries[b].box);
-        if (now == then)
-            continue;
-        const auto next = m_found[b] - now + then;
-        change += f1(b, next) - f1(b, m_found[b]);
-    }
-    return m_objective.scale(Objective::Range) * change / static_cast<double>(m_scored);
-}
-
-std::vector<char> RangeState::coverage(std::size_t i, const core::TrajectoryView &candidate) const {
-    const auto memberships = m_objective.boxes(i);
-    std::vector<char> covered;
-    covered.reserve(memberships.size());
-    for (const auto &membership : memberships)
-        covered.push_back(query::intersects(
-            candidate, m_objective.workloads().range.queries[membership.box].box));
-    return covered;
-}
-
-RangeState::Proposal RangeState::propose(std::size_t i, std::vector<char> covered) const {
-    Proposal proposal{i, 0.0, std::move(covered)};
-    const auto memberships = m_objective.boxes(i);
-    if (proposal.covered.size() != memberships.size())
-        throw std::invalid_argument("range proposal: one outcome per box needed");
-    double change = 0.0;
-    for (std::size_t k = 0; k < memberships.size(); ++k) {
-        if (m_covered[i][k] == proposal.covered[k])
-            continue;
-        const auto b = memberships[k].box;
-        const auto next = m_found[b] - m_covered[i][k] + proposal.covered[k];
-        change += f1(b, next) - f1(b, m_found[b]);
-    }
-    if (m_scored)
-        proposal.gain =
-            m_objective.scale(Objective::Range) * change / static_cast<double>(m_scored);
-    return proposal;
-}
-
-void RangeState::apply(const Proposal &proposal) {
-    const auto memberships = m_objective.boxes(proposal.trajectory);
-    auto &covered = m_covered[proposal.trajectory];
-    for (std::size_t k = 0; k < memberships.size(); ++k) {
-        const auto b = memberships[k].box;
-        const auto next = m_found[b] - covered[k] + proposal.covered[k];
-        m_sum += f1(b, next) - f1(b, m_found[b]);
-        m_found[b] = next;
-        covered[k] = proposal.covered[k];
-    }
-}
-
-double RangeState::metric() const { return m_scored ? m_sum / static_cast<double>(m_scored) : 0.0; }
-
-std::vector<double> RangeState::weights(std::size_t i) const {
-    std::vector<double> weights;
-    const auto memberships = m_objective.boxes(i);
-    weights.reserve(memberships.size());
-    for (std::size_t k = 0; k < memberships.size(); ++k) {
-        const auto b = memberships[k].box;
-        weights.push_back(range_marginal(m_found[b] - m_covered[i][k],
-                                         m_objective.workloads().range.queries[b].reference.size(),
-                                         m_scored));
-    }
-    return weights;
-}
-
-JoinState::JoinState(const Objective &objective, std::span<const core::TrajectoryView> state)
-    : m_objective(objective) {
-    const std::size_t n = state.size();
-    m_matched.assign(2 * objective.pair_count(), 0);
-    m_hits.assign(objective.slots(), 0);
-    m_found.assign(objective.slots(), 0);
-    m_sum.assign(objective.join_terms(), 0.0);
-    m_counted.assign(objective.join_terms(), 0);
-    // Each direction from its compressed side
-    std::vector<std::vector<char>> outcome(n);
-    core::parallel_for(n, [&](std::size_t i) { outcome[i] = outcomes(i, state[i]); });
-    for (std::size_t i = 0; i < n; ++i) {
-        const auto links = objective.links(i);
-        for (std::size_t k = 0; k < links.size(); ++k) {
-            m_matched[slot(i, links[k])] = outcome[i][k];
-            if (outcome[i][k]) {
-                const std::size_t t = count(links[k]);
-                ++m_found[t];
-                m_hits[t] += links[k].positive;
-            }
-        }
-    }
-    for (std::size_t t = 0; t < objective.slots(); ++t)
-        if (counted(t, m_found[t])) {
-            m_sum[t / n] += f1(t, m_hits[t], m_found[t]);
-            ++m_counted[t / n];
-        }
-}
-
-bool JoinState::counted(std::size_t t, std::size_t found) const {
-    return found + m_objective.truth(t) != 0;
-}
-
-double JoinState::f1(std::size_t t, std::size_t hits, std::size_t found) const {
-    return f1_of(hits, found, m_objective.truth(t));
-}
-
-void JoinState::update_slot(const JoinLink &link, long delta, std::span<double> sum,
-                            std::span<long> n_counted) const {
-    const auto t = count(link);
-    const auto term = t / m_objective.db().size();
-    const auto old_found = m_found[t], old_hits = m_hits[t];
-    const auto new_found = static_cast<std::size_t>(static_cast<long>(old_found) + delta);
-    const auto new_hits =
-        static_cast<std::size_t>(static_cast<long>(old_hits) + (link.positive ? delta : 0));
-    if (counted(t, old_found)) {
-        sum[term] -= f1(t, old_hits, old_found);
-        --n_counted[term];
-    }
-    if (counted(t, new_found)) {
-        sum[term] += f1(t, new_hits, new_found);
-        ++n_counted[term];
-    }
-}
-
-double JoinState::metric() const { return mean_f1(m_objective, m_sum, m_counted); }
-
-JoinState::Proposal JoinState::propose(std::size_t i, const core::TrajectoryView &candidate) const {
-    return propose(i, outcomes(i, candidate));
-}
-
-double JoinState::gain(std::size_t i, const core::TrajectoryView &candidate,
-                       double &own_error) const {
-    const auto links = m_objective.links(i);
-    if (links.empty())
-        return 0.0;
-    std::array<double, kMaxJoinTerms> sum{};
-    std::array<long, kMaxJoinTerms> n_counted{};
-    std::ranges::copy(m_sum, sum.begin());
-    std::ranges::copy(m_counted, n_counted.begin());
-    bool changed = false;
-    // Each link of i has a distinct (link.other, link.term), hence a distinct query slot t.
-    for (const auto &link : links) {
-        const bool now = m_matched[slot(i, link)];
-        const bool then = m_objective.held_out_match(i, link, candidate, own_error);
-        if (now == then)
-            continue;
-        changed = true;
-        update_slot(link, then ? 1 : -1, sum, n_counted);
-    }
-    if (!changed)
-        return 0.0;
-    const auto terms = m_objective.join_terms();
-    const double after =
-        mean_f1(m_objective, std::span(sum).first(terms), std::span(n_counted).first(terms));
-    return m_objective.scale(Objective::Join) * (after - metric());
-}
-
-std::vector<char> JoinState::outcomes(std::size_t i, const core::TrajectoryView &candidate) const {
-    std::vector<char> matched;
-    matched.reserve(m_objective.links(i).size());
-    double own_error = -1.0;
-    for (const auto &link : m_objective.links(i))
-        matched.push_back(m_objective.held_out_match(i, link, candidate, own_error));
-    return matched;
-}
-
-JoinState::Proposal JoinState::propose(std::size_t i, std::vector<char> matched) const {
-    Proposal proposal{i, 0.0, std::move(matched)};
-    const auto links = m_objective.links(i);
-    if (proposal.matched.size() != links.size())
-        throw std::invalid_argument("join proposal: outcome count does not match links");
-    if (links.empty())
-        return proposal;
-    std::array<double, kMaxJoinTerms> sum{};
-    std::array<long, kMaxJoinTerms> n_counted{};
-    std::ranges::copy(m_sum, sum.begin());
-    std::ranges::copy(m_counted, n_counted.begin());
-    bool changed = false;
-    // Each link of i has a distinct (link.other, link.term), hence a distinct query slot t.
-    for (std::size_t k = 0; k < links.size(); ++k) {
-        const auto &link = links[k];
-        const bool now = m_matched[slot(i, link)];
-        const bool then = proposal.matched[k];
-        if (now == then)
-            continue;
-        changed = true;
-        update_slot(link, then ? 1 : -1, sum, n_counted);
-    }
-    if (!changed)
-        return proposal;
-    const auto terms = m_objective.join_terms();
-    const double after =
-        mean_f1(m_objective, std::span(sum).first(terms), std::span(n_counted).first(terms));
-    proposal.gain = m_objective.scale(Objective::Join) * (after - metric());
-    return proposal;
-}
-
-void JoinState::apply(const Proposal &proposal) {
-    const auto i = proposal.trajectory;
-    const auto links = m_objective.links(i);
-    if (proposal.matched.size() != links.size())
-        throw std::invalid_argument("join proposal: outcome count does not match links");
-    for (std::size_t k = 0; k < links.size(); ++k) {
-        const auto &link = links[k];
-        const bool now = m_matched[slot(i, link)];
-        const bool then = proposal.matched[k];
-        if (now == then)
-            continue;
-        m_matched[slot(i, link)] = then;
-        const long delta = then ? 1 : -1;
-        const auto t = count(link);
-        const auto term = t / m_objective.db().size();
-        if (counted(t, m_found[t])) {
-            m_sum[term] -= f1(t, m_hits[t], m_found[t]);
-            --m_counted[term];
-        }
-        m_found[t] = static_cast<std::size_t>(static_cast<long>(m_found[t]) + delta);
-        if (link.positive)
-            m_hits[t] = static_cast<std::size_t>(static_cast<long>(m_hits[t]) + delta);
-        if (counted(t, m_found[t])) {
-            m_sum[term] += f1(t, m_hits[t], m_found[t]);
-            ++m_counted[term];
-        }
-    }
-}
-
-KnnState::KnnState(const Objective &objective, const KeptPointsPerTrajectory &state,
-                   std::size_t watch)
-    : m_objective(objective), m_watch(watch) {
-    const auto &db = objective.db();
-    const auto &workloads = objective.workloads();
-    const std::size_t n = db.size();
-    m_list.resize(n);
-    m_distance.resize(n);
-    m_hits.assign(n, 0);
-    m_watchers.resize(n);
-    const auto compressed = core::materialize(db, state);
-    const PreparedTrajectories prepared(db, state);
-    const auto views = prepared.views();
-    // Each list with its distances in state; the search already has its own neighbours'
-    core::parallel_for(n, [&](std::size_t e) {
-        const auto &entry = workloads.knn[e];
-        if (!entry.valid)
-            return;
-        auto &list = m_list[e];
-        list.assign(entry.top.begin(), entry.top.end());
-        constexpr double unknown = -1.0;
-        auto &distance = m_distance[e];
-        distance.assign(list.size(), unknown);
-        const auto query = db.trajectory(e);
-        const std::size_t count = std::min(watch + 1, n);
-        // The search's own distances, as knn_distance gives them
-        for (const auto &[j, d] : query::knn_with_distances(compressed, query, count)) {
-            if (j == e)
-                continue;
-            const auto at = std::ranges::find(list, j);
-            if (at == list.end()) {
-                list.push_back(static_cast<std::uint32_t>(j));
-                distance.push_back(d);
-            } else {
-                distance[static_cast<std::size_t>(at - list.begin())] = d;
-            }
-        }
-        for (std::size_t p = 0; p < list.size(); ++p)
-            if (distance[p] == unknown)
-                distance[p] = query::knn_distance(query, views[list[p]]);
-    });
-    for (std::size_t e = 0; e < n; ++e) {
-        m_valid += workloads.knn[e].valid;
-        for (std::size_t p = 0; p < m_list[e].size(); ++p)
-            m_watchers[m_list[e][p]].push_back(
-                {static_cast<std::uint32_t>(e), static_cast<std::uint32_t>(p)});
-    }
-    m_rank.resize(n);
-    core::parallel_for(n, [&](std::size_t e) {
-        if (!m_list[e].empty())
-            refresh(e);
-    });
-    m_hit_sum = std::accumulate(m_hits.begin(), m_hits.end(), 0ul);
-}
-
-std::vector<double> KnnState::distances(std::size_t i, const core::TrajectoryView &candidate,
-                                        bool parallel) const {
-    const auto &watchers = m_watchers[i];
-    std::vector<double> result(watchers.size());
-    auto one = [&](std::size_t s) {
-        result[s] = query::knn_distance(m_objective.db().trajectory(watchers[s].query), candidate);
-    };
-    if (parallel)
-        core::parallel_for(watchers.size(), one);
-    else
-        for (std::size_t s = 0; s < watchers.size(); ++s)
-            one(s);
-    return result;
-}
-
-double KnnState::value(long change) const {
-    return m_valid ? m_objective.scale(Objective::Knn) * static_cast<double>(change) /
-                         static_cast<double>(m_objective.workloads().k * m_valid)
-                   : 0.0;
-}
-
-bool KnnState::ranks_before(std::size_t e, double distance, std::size_t position,
-                            std::size_t other) const {
-    return query::knn_rank_less(distance, m_list[e][position], m_distance[e][other],
-                                m_list[e][other]);
-}
-
-// Only position's entry changes, so the top k changes by at most one swap with the k-th or the
-// (k + 1)-th entry of the current ranking
-std::size_t KnnState::hits(std::size_t e, std::size_t position, double distance) const {
-    const std::size_t k = m_objective.workloads().k;
-    const auto &rank = m_rank[e];
-    if (m_list[e].size() <= k)
-        return m_hits[e];
-    const std::size_t members = m_objective.workloads().knn[e].top.size();
-    const auto member = [&](std::size_t p) -> long { return p < members; };
-    const auto current = static_cast<long>(m_hits[e]);
-    const auto in_top = std::find(rank.begin(), rank.begin() + static_cast<std::ptrdiff_t>(k),
-                                  static_cast<std::uint32_t>(position));
-    if (in_top != rank.begin() + static_cast<std::ptrdiff_t>(k)) {
-        const std::size_t next = rank[k];
-        const std::size_t winner = ranks_before(e, distance, position, next) ? position : next;
-        return static_cast<std::size_t>(current - member(position) + member(winner));
-    }
-    const std::size_t last = rank[k - 1];
-    if (ranks_before(e, distance, position, last))
-        return static_cast<std::size_t>(current - member(last) + member(position));
-    return m_hits[e];
-}
-
-void KnnState::refresh(std::size_t e) {
-    const std::size_t size = m_list[e].size();
-    const std::size_t keep = std::min(m_objective.workloads().k + 1, size);
-    std::vector<std::uint32_t> order(size);
-    std::iota(order.begin(), order.end(), 0u);
-    std::ranges::partial_sort(order, order.begin() + static_cast<std::ptrdiff_t>(keep),
-                              [&](std::uint32_t a, std::uint32_t b) {
-                                  return query::knn_rank_less(m_distance[e][a], m_list[e][a],
-                                                              m_distance[e][b], m_list[e][b]);
-                              });
-    order.resize(keep);
-    m_rank[e] = std::move(order);
-    const std::size_t members = m_objective.workloads().knn[e].top.size();
-    const std::size_t top = std::min(m_objective.workloads().k, size);
-    m_hits[e] = static_cast<std::size_t>(
-        std::count_if(m_rank[e].begin(), m_rank[e].begin() + static_cast<std::ptrdiff_t>(top),
-                      [&](std::uint32_t p) { return p < members; }));
-}
-
-void KnnState::watch(std::span<const std::vector<core::TrajectoryView>> versions,
-                     std::span<const core::TrajectoryView> state) {
-    const auto &db = m_objective.db();
-    const std::size_t n = db.size();
-    std::vector<double> radius(n, -1.0);
-    core::parallel_for(n, [&](std::size_t e) {
-        if (m_list[e].empty())
-            return;
-        auto distances = m_distance[e];
-        const auto at = distances.begin() +
-                        static_cast<std::ptrdiff_t>(std::min(m_watch, distances.size()) - 1);
-        std::ranges::nth_element(distances, at);
-        radius[e] = *at;
-    });
-    // A version keeps i's endpoints, so the squared endpoint bound rules out most queries for all
-    // of them without touching TrajectoryDb or taking square roots
-    struct Endpoints {
-        double x0, y0, x1, y1, radius_sq;
-    };
-    std::vector<Endpoints> queries(n);
-    for (std::size_t e = 0; e < n; ++e) {
-        if (radius[e] < 0) {
-            queries[e] = {0.0, 0.0, 0.0, 0.0, -1.0};
-            continue;
-        }
-        const auto q = db.trajectory(e);
-        const std::size_t last = q.size() - 1;
-        queries[e] = {q.x[0], q.y[0], q.x[last], q.y[last], radius[e] * radius[e] * (1.0 + 1e-12)};
-    }
-    std::vector<std::vector<std::pair<std::uint32_t, double>>> added(n);
-    core::parallel_for(n, [&](std::size_t i) {
-        if (versions[i].empty())
-            return;
-        const auto original = db.trajectory(i);
-        const std::size_t last = original.size() - 1;
-        const double ix0 = original.x[0], iy0 = original.y[0];
-        const double ix1 = original.x[last], iy1 = original.y[last];
-        for (std::size_t e = 0; e < n; ++e) {
-            const auto &q = queries[e];
-            if (q.radius_sq < 0 || e == i)
-                continue;
-            const double dx0 = q.x0 - ix0, dy0 = q.y0 - iy0;
-            if (dx0 * dx0 + dy0 * dy0 > q.radius_sq)
-                continue;
-            const double dx1 = q.x1 - ix1, dy1 = q.y1 - iy1;
-            if (dx1 * dx1 + dy1 * dy1 > q.radius_sq)
-                continue;
-            if (std::ranges::any_of(m_watchers[i], [&](const Watcher &w) { return w.query == e; }))
-                continue;
-            for (const auto &version : versions[i])
-                if (m_objective.original_within(e, version, radius[e])) {
-                    added[i].push_back({static_cast<std::uint32_t>(e),
-                                        query::knn_distance(db.trajectory(e), state[i])});
-                    break;
-                }
-        }
-    });
-    std::vector<char> touched(n, 0);
-    for (std::size_t i = 0; i < n; ++i)
-        for (const auto &[e, distance] : added[i]) {
-            m_watchers[i].push_back({e, static_cast<std::uint32_t>(m_list[e].size())});
-            m_list[e].push_back(static_cast<std::uint32_t>(i));
-            m_distance[e].push_back(distance);
-            touched[e] = 1;
-        }
-    for (std::size_t e = 0; e < n; ++e)
-        if (touched[e]) {
-            m_hit_sum -= m_hits[e];
-            refresh(e);
-            m_hit_sum += m_hits[e];
-        }
-}
-
-double KnnState::propose_bounded(std::size_t traj_idx, const core::TrajectoryView &candidate,
-                                 double max_distance_change_m, double gain_to_beat) const {
-    const auto &watchers = m_watchers[traj_idx];
-    if (watchers.empty() || m_valid == 0 || m_objective.scale(Objective::Knn) <= 0.0)
-        return 0.0;
-    const std::size_t k = m_objective.workloads().k;
-    constexpr double ranking_margin_m = 2.5 * kKnnDistanceError;
-    const bool prune = std::isfinite(gain_to_beat);
-    long max_hit_gain = 0;
-    if (prune) {
-        for (const auto &[query_idx, position] : watchers) {
-            const auto hits_if_inside = hits(query_idx, position, -1.0);
-            const auto hits_if_outside =
-                hits(query_idx, position, std::numeric_limits<double>::infinity());
-            max_hit_gain += static_cast<long>(std::max(hits_if_inside, hits_if_outside)) -
-                            static_cast<long>(m_hits[query_idx]);
-        }
-        if (value(max_hit_gain) < gain_to_beat - kBoundSlack)
-            return value(max_hit_gain);
-    }
-    long total_hit_gain = 0;
-    for (const auto &[query_idx, position] : watchers) {
-        const auto hits_if_inside = hits(query_idx, position, -1.0);
-        const auto hits_if_outside =
-            hits(query_idx, position, std::numeric_limits<double>::infinity());
-        const long current_hits = static_cast<long>(m_hits[query_idx]);
-        std::size_t candidate_hits = hits_if_inside;
-        if (hits_if_inside != hits_if_outside) {
-            // Exclude the replaced trajectory when choosing the competing neighbor.
-            const auto &rank = m_rank[query_idx];
-            const bool in_top =
-                std::find(rank.begin(), rank.begin() + static_cast<std::ptrdiff_t>(k),
-                          static_cast<std::uint32_t>(position)) !=
-                rank.begin() + static_cast<std::ptrdiff_t>(k);
-            const double competitor_cutoff_m = m_distance[query_idx][rank[in_top ? k : k - 1]];
-            const double inside_cutoff_m = competitor_cutoff_m - ranking_margin_m;
-            const double outside_cutoff_m = competitor_cutoff_m + ranking_margin_m;
-            // The stored distance is rounded up to the ranking grid.
-            const double current_distance_m = m_distance[query_idx][position];
-            if (inside_cutoff_m > 0 && current_distance_m + max_distance_change_m <=
-                                           inside_cutoff_m * (1.0 - kCertificateMargin))
-                candidate_hits = hits_if_inside;
-            else if (current_distance_m - 2.0 * kKnnDistanceError - max_distance_change_m >
-                     outside_cutoff_m * (1.0 + kCertificateMargin))
-                candidate_hits = hits_if_outside;
-            else if (inside_cutoff_m > 0 &&
-                     m_objective.original_within(query_idx, candidate, inside_cutoff_m))
-                candidate_hits = hits_if_inside;
-            else if (!m_objective.original_within(query_idx, candidate, outside_cutoff_m))
-                candidate_hits = hits_if_outside;
-            else
-                candidate_hits =
-                    hits(query_idx, position,
-                         query::knn_distance(m_objective.db().trajectory(query_idx), candidate));
-        }
-        const long query_hit_gain = static_cast<long>(candidate_hits) - current_hits;
-        total_hit_gain += query_hit_gain;
-        if (prune) {
-            max_hit_gain +=
-                query_hit_gain -
-                (static_cast<long>(std::max(hits_if_inside, hits_if_outside)) - current_hits);
-            if (value(max_hit_gain) < gain_to_beat - kBoundSlack)
-                return value(max_hit_gain);
-        }
-    }
-    return value(total_hit_gain);
-}
-
-std::vector<double> KnnState::stored(std::size_t i) const {
-    std::vector<double> result;
-    result.reserve(m_watchers[i].size());
-    for (const auto &watcher : m_watchers[i])
-        result.push_back(m_distance[watcher.query][watcher.position]);
-    return result;
-}
-
-double KnnState::propose(std::size_t i, std::span<const double> distances) const {
-    long change = 0;
-    for (std::size_t s = 0; s < m_watchers[i].size(); ++s) {
-        const auto &watcher = m_watchers[i][s];
-        change += static_cast<long>(hits(watcher.query, watcher.position, distances[s])) -
-                  static_cast<long>(m_hits[watcher.query]);
-    }
-    return value(change);
-}
-
-void KnnState::apply(std::size_t i, std::span<const double> distances) {
-    for (std::size_t s = 0; s < m_watchers[i].size(); ++s) {
-        const auto &watcher = m_watchers[i][s];
-        m_distance[watcher.query][watcher.position] = distances[s];
-        m_hit_sum -= m_hits[watcher.query];
-        refresh(watcher.query);
-        m_hit_sum += m_hits[watcher.query];
-    }
-}
-
-double KnnState::metric() const {
-    return m_valid ? static_cast<double>(m_hit_sum) /
-                         static_cast<double>(m_objective.workloads().k * m_valid)
-                   : 0.0;
 }
 
 } // namespace teacher

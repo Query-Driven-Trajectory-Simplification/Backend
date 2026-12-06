@@ -24,8 +24,7 @@ class Greedy {
 
     // Adaptive joint greedy sequence: at each step picks the point maximizing exact
     // Range + Where-At + Shape (max + arc) + Margin (kNN + Join) across Range+WA and segment splits
-    std::vector<std::size_t> joint_sequence(std::size_t limit, const Objective &objective,
-                                            std::size_t i, std::span<const double> segments,
+    std::vector<std::size_t> joint_sequence(std::size_t limit,
                                             std::span<const std::size_t> fill) const;
 
     // Non-nested knot-shift neighbours of a sorted kept set (Range+WA, simultaneous red-black, and
@@ -53,6 +52,7 @@ class Greedy {
         double rms_num = 0.0;
         double arc_shape_num = 0.0;
     };
+    struct SequenceState;
     struct LocalContext;
     double score_probe(std::size_t p, std::size_t from, std::size_t to, double near_sq,
                        double far_sq) const;
@@ -74,6 +74,8 @@ class Greedy {
         std::uint32_t first, last; // [first, last)
     };
 
+    const Objective &m_objective;
+    std::size_t m_index = 0;
     core::TrajectoryView m_trajectory;
     std::vector<std::uint32_t> m_box_run_offsets; // runs of each of i's boxes, CSR
     std::vector<Run> m_box_runs;

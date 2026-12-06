@@ -129,13 +129,23 @@ void read_pairs(std::ifstream &in, std::vector<JoinPair> &pairs) {
     }
 }
 
-void save(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t db_fingerprint,
-          const TeacherWorkloads &workloads) {
+template <typename WriteFn>
+void write_atomic(const std::filesystem::path &file, std::string_view label, WriteFn &&write) {
     if (file.has_parent_path())
         std::filesystem::create_directories(file.parent_path());
     const auto tmp = file.string() + ".tmp";
     {
         std::ofstream out(tmp, std::ios::binary);
+        write(out);
+        if (!out)
+            throw std::runtime_error(std::format("{}: write failed {}", label, tmp));
+    }
+    std::filesystem::rename(tmp, file);
+}
+
+void save(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t db_fingerprint,
+          const TeacherWorkloads &workloads) {
+    write_atomic(file, "teacher cache", [&](std::ofstream &out) {
         put(out, kMagicV6);
         put(out, seed);
         put(out, db_fingerprint);
@@ -151,10 +161,7 @@ void save(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t d
         }
         write_pairs(out, workloads.positives);
         write_pairs(out, workloads.negatives);
-        if (!out)
-            throw std::runtime_error("teacher cache: write failed " + tmp);
-    }
-    std::filesystem::rename(tmp, file);
+    });
 }
 
 bool load(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t db_fingerprint,
@@ -210,7 +217,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
         std::cout << std::format("teacher: kNN {:.1f} s\n", core::seconds_since(start));
         start = std::chrono::steady_clock::now();
         collect_pairs(db, config.join_eps_m, workloads.positives, workloads.negatives);
-        std::cout << std::format("teacher: self-join pairs {:.1f} s\n", core::seconds_since(start));
+        std::cout << std::format("teacher: join pairs {:.1f} s\n", core::seconds_since(start));
         save(file, seed, db_fingerprint, workloads);
         std::cout << "teacher: cache saved to " << file.string() << '\n';
     }
@@ -289,11 +296,7 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
     });
     std::cout << std::format("teacher: ranked neighbours {:.1f} s, {} distances reused\n",
                              core::seconds_since(start), reused.load());
-    if (file.has_parent_path())
-        std::filesystem::create_directories(file.parent_path());
-    const auto tmp = file.string() + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary);
+    write_atomic(file, "teacher ranked cache", [&](std::ofstream &out) {
         put(out, kMagicRanked);
         put(out, seed);
         put(out, db_fingerprint);
@@ -307,10 +310,7 @@ void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workl
                 put(out, neighbour.distance);
             }
         }
-        if (!out)
-            throw std::runtime_error("teacher ranked cache: write failed " + tmp);
-    }
-    std::filesystem::rename(tmp, file);
+    });
 }
 
 } // namespace teacher

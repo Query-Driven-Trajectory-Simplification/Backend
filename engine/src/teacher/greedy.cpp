@@ -18,7 +18,7 @@ constexpr std::size_t kTargetCoarseSamples = 256;
 } // namespace
 
 Greedy::Greedy(const Objective &objective, std::size_t i)
-    : m_trajectory(objective.db().trajectory(i)),
+    : m_objective(objective), m_index(i), m_trajectory(objective.db().trajectory(i)),
       m_min_tolerance(objective.config().min_tolerance_m),
       m_max_tolerance(objective.config().max_tolerance_m),
       m_min_shape(objective.config().min_shape_m), m_max_shape(objective.config().max_shape_m),
@@ -165,59 +165,68 @@ std::vector<std::size_t> Greedy::run(std::size_t budget, std::span<const std::si
     return kept;
 }
 
-std::vector<std::size_t> Greedy::sequence(std::size_t limit,
-                                          std::span<const std::size_t> fill) const {
-    const std::size_t n = m_trajectory.size();
-    const std::size_t budget = std::min(limit, n);
-    const double far = m_max_tolerance * m_max_tolerance * (1.0 + 1e-12);
-    const double near = m_min_tolerance * m_min_tolerance * (1.0 - 1e-12);
-
-    std::vector<char> kept(n, 0), covered(box_count(), 0);
-    std::vector<double> range_gain(n, 0.0), where_at_gain(n, 0.0);
-    for (std::size_t box = 0; box < box_count(); ++box)
-        for_each_point(box, [&](std::size_t k) { range_gain[k] += m_box_weight[box]; });
-    std::set<std::size_t> order;
-    std::vector<std::size_t> sequence;
+// Shared incremental Range + Where-At state for sequence() and joint_sequence()
+struct Greedy::SequenceState {
+    const Greedy &g;
+    std::size_t n;
+    std::size_t budget;
+    double far;
+    double near;
+    std::vector<char> kept;
+    std::vector<char> covered;
+    std::vector<double> range_gain;
+    std::vector<double> where_at_gain;
+    std::vector<double> current_scores;
+    std::vector<std::size_t> seq;
     std::size_t count = 0;
-    auto keep = [&](std::size_t j) {
+
+    SequenceState(const Greedy &greedy, std::size_t limit)
+        : g(greedy), n(g.m_trajectory.size()), budget(std::min(limit, n)),
+          far(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
+          near(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)), kept(n, 0),
+          covered(g.box_count(), 0), range_gain(n, 0.0), where_at_gain(n, 0.0),
+          current_scores(g.m_probe_t.size()) {
+        seq.reserve(budget);
+        for (std::size_t box = 0; box < g.box_count(); ++box)
+            g.for_each_point(box, [&](std::size_t k) { range_gain[k] += g.m_box_weight[box]; });
+    }
+
+    bool keep(std::size_t j) {
         if (kept[j])
-            return;
+            return false;
         kept[j] = 1;
-        order.insert(j);
-        sequence.push_back(j);
+        seq.push_back(j);
         ++count;
-        for (auto e = m_offsets[j]; e < m_offsets[j + 1]; ++e) {
-            const auto box = m_point_boxes[e];
+        for (auto e = g.m_offsets[j]; e < g.m_offsets[j + 1]; ++e) {
+            const auto box = g.m_point_boxes[e];
             if (covered[box])
                 continue;
             covered[box] = 1;
-            for_each_point(box, [&](std::size_t k) { range_gain[k] -= m_box_weight[box]; });
+            g.for_each_point(box, [&](std::size_t k) { range_gain[k] -= g.m_box_weight[box]; });
         }
-    };
-    std::vector<double> current_scores(m_probe_t.size());
-    auto refresh = [&](std::size_t from, std::size_t to) {
-        const auto [lo, hi] = probes_between(from, to);
+        return true;
+    }
+
+    void refresh_where_at(std::size_t from, std::size_t to) {
+        if (g.m_probe_t.empty())
+            return;
+        const auto [lo, hi] = g.probes_between(from, to);
         for (std::size_t p = lo; p < hi; ++p)
-            current_scores[p] = score_probe(p, from, to, near, far);
+            current_scores[p] = g.score_probe(p, from, to, near, far);
         for (std::size_t j = from + 1; j < to; ++j) {
-            double gain = 0;
+            double gain = 0.0;
             for (std::size_t p = lo; p < hi; ++p) {
                 const double now = current_scores[p];
-                const double then = m_probe_t[p] < static_cast<double>(m_trajectory.t[j])
-                                        ? score_probe(p, from, j, near, far)
-                                        : score_probe(p, j, to, near, far);
+                const double then = g.m_probe_t[p] < static_cast<double>(g.m_trajectory.t[j])
+                                        ? g.score_probe(p, from, j, near, far)
+                                        : g.score_probe(p, j, to, near, far);
                 gain += then - now;
             }
-            where_at_gain[j] = gain * m_probe_weight;
+            where_at_gain[j] = gain * g.m_probe_weight;
         }
-    };
+    }
 
-    keep(0);
-    keep(n - 1);
-    if (!m_probe_t.empty() && count < budget)
-        refresh(0, n - 1);
-
-    while (count < budget) {
+    std::pair<double, std::size_t> best_range_where_at() const {
         double best = kMinGain;
         std::size_t pick = n;
         for (std::size_t j = 1; j + 1 < n; ++j)
@@ -225,36 +234,55 @@ std::vector<std::size_t> Greedy::sequence(std::size_t limit,
                 best = range_gain[j] + where_at_gain[j];
                 pick = j;
             }
-        if (pick == n)
+        return {best, pick};
+    }
+
+    void finish_with_fill(std::span<const std::size_t> fill) {
+        for (std::size_t z = 0; z < fill.size() && count < budget; ++z)
+            keep(fill[z]);
+        for (std::size_t j = 1; j + 1 < n && count < budget; ++j) // only if fill ran short
+            keep(j);
+    }
+};
+
+std::vector<std::size_t> Greedy::sequence(std::size_t limit,
+                                          std::span<const std::size_t> fill) const {
+    SequenceState st(*this, limit);
+    std::set<std::size_t> order;
+    auto keep = [&](std::size_t j) {
+        if (st.keep(j))
+            order.insert(j);
+    };
+    keep(0);
+    keep(st.n - 1);
+    if (st.count < st.budget)
+        st.refresh_where_at(0, st.n - 1);
+
+    while (st.count < st.budget) {
+        const auto [best, pick] = st.best_range_where_at();
+        if (pick == st.n)
             break;
         keep(pick);
-        if (!m_probe_t.empty() && count < budget) {
+        if (!m_probe_t.empty() && st.count < st.budget) {
             const auto it = order.find(pick);
-            refresh(*std::prev(it), pick);
-            refresh(pick, *std::next(it));
+            st.refresh_where_at(*std::prev(it), pick);
+            st.refresh_where_at(pick, *std::next(it));
         }
     }
-    for (std::size_t z = 0; z < fill.size() && count < budget; ++z)
-        keep(fill[z]);
-    for (std::size_t j = 1; j + 1 < n && count < budget; ++j) // only if fill ran short
-        keep(j);
-
-    return sequence;
+    st.finish_with_fill(fill);
+    return std::move(st.seq);
 }
 
-std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objective &objective,
-                                                std::size_t i, std::span<const double> segments,
+std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
                                                 std::span<const std::size_t> fill) const {
     const std::size_t n = m_trajectory.size();
     const std::size_t budget = std::min(limit, n);
     if (budget <= 2 || n <= 2)
         return sequence(limit, fill);
 
-    const double far = m_max_tolerance * m_max_tolerance * (1.0 + 1e-12);
-    const double near = m_min_tolerance * m_min_tolerance * (1.0 - 1e-12);
     const double shape_far = m_max_shape * m_max_shape * (1.0 + 1e-12);
     const double shape_near = m_min_shape * m_min_shape * (1.0 - 1e-12);
-    const auto arc = build_arc(segments);
+    const auto arc = build_arc(m_objective.segments(m_index));
     const double total_len = arc[n - 1];
 
     struct ActiveSeg {
@@ -283,55 +311,15 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
         return {max_m, std::sqrt(std::max(0.0, rms_num / total_len)), arc_num / total_len};
     };
 
-    std::vector<char> kept(n, 0), covered(box_count(), 0);
-    std::vector<double> range_gain(n, 0.0), where_at_gain(n, 0.0);
-    for (std::size_t box = 0; box < box_count(); ++box)
-        for_each_point(box, [&](std::size_t k) { range_gain[k] += m_box_weight[box]; });
-    std::vector<std::size_t> seq;
-    seq.reserve(budget);
-    std::size_t count = 0;
-    auto keep = [&](std::size_t j) {
-        if (kept[j])
-            return;
-        kept[j] = 1;
-        seq.push_back(j);
-        ++count;
-        for (auto e = m_offsets[j]; e < m_offsets[j + 1]; ++e) {
-            const auto box = m_point_boxes[e];
-            if (covered[box])
-                continue;
-            covered[box] = 1;
-            for_each_point(box, [&](std::size_t k) { range_gain[k] -= m_box_weight[box]; });
-        }
-    };
-    std::vector<double> current_scores(m_probe_t.size());
-    auto refresh_wa = [&](std::size_t from, std::size_t to) {
-        if (m_probe_t.empty())
-            return;
-        const auto [lo, hi] = probes_between(from, to);
-        for (std::size_t p = lo; p < hi; ++p)
-            current_scores[p] = score_probe(p, from, to, near, far);
-        for (std::size_t j = from + 1; j < to; ++j) {
-            double gain = 0.0;
-            for (std::size_t p = lo; p < hi; ++p) {
-                const double now = current_scores[p];
-                const double then = m_probe_t[p] < static_cast<double>(m_trajectory.t[j])
-                                        ? score_probe(p, from, j, near, far)
-                                        : score_probe(p, j, to, near, far);
-                gain += then - now;
-            }
-            where_at_gain[j] = gain * m_probe_weight;
-        }
-    };
-
-    keep(0);
-    keep(n - 1);
-    refresh_wa(0, n - 1);
+    SequenceState st(*this, limit);
+    st.keep(0);
+    st.keep(n - 1);
+    st.refresh_where_at(0, n - 1);
     std::vector<ActiveSeg> active;
     active.reserve(budget);
     active.push_back(make_seg(0, n - 1));
 
-    while (count < budget) {
+    while (st.count < st.budget) {
         double max1 = -1.0, max2 = -1.0;
         std::size_t max_idx = 0;
         double sum_rms = 0.0, sum_arc = 0.0;
@@ -347,7 +335,8 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
             sum_rms += active[s].rms_num;
             sum_arc += active[s].arc_shape_num;
         }
-        const double cur_sm = objective.shape_margin(i, make_profile(max1, sum_rms, sum_arc));
+        const double cur_sm =
+            m_objective.shape_margin(m_index, make_profile(max1, sum_rms, sum_arc));
 
         double best = kMinGain;
         std::size_t pick = n;
@@ -357,15 +346,15 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
         for (std::size_t s = 0; s < active.size(); ++s) {
             const auto &seg = active[s];
             const std::size_t w = seg.worst;
-            if (w <= seg.a || w >= seg.c || kept[w])
+            if (w <= seg.a || w >= seg.c || st.kept[w])
                 continue;
             const double new_max =
                 std::max(s == max_idx ? std::max(0.0, max2) : max1, seg.split_max_sq);
             const double new_rms = sum_rms - seg.rms_num + seg.split_rms_num;
             const double new_arc = sum_arc - seg.arc_shape_num + seg.split_arc_shape_num;
             const double sm_gain =
-                objective.shape_margin(i, make_profile(new_max, new_rms, new_arc)) - cur_sm;
-            const double total_gain = range_gain[w] + where_at_gain[w] + sm_gain;
+                m_objective.shape_margin(m_index, make_profile(new_max, new_rms, new_arc)) - cur_sm;
+            const double total_gain = st.range_gain[w] + st.where_at_gain[w] + sm_gain;
             if (total_gain > best) {
                 best = total_gain;
                 pick = w;
@@ -374,13 +363,7 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
         }
 
         // 2. Evaluate the top Range+Where-At point with its exact Shape+Margin gain
-        double top_rw = kMinGain;
-        std::size_t rw_j = n;
-        for (std::size_t j = 1; j + 1 < n; ++j)
-            if (!kept[j] && range_gain[j] + where_at_gain[j] > top_rw) {
-                top_rw = range_gain[j] + where_at_gain[j];
-                rw_j = j;
-            }
+        const auto [top_rw, rw_j] = st.best_range_where_at();
         if (rw_j < n) {
             std::size_t s = 0;
             while (s < active.size() && !(active[s].a < rw_j && rw_j < active[s].c))
@@ -395,7 +378,8 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
                 const double new_arc =
                     sum_arc - seg.arc_shape_num + g1.arc_shape_num + g2.arc_shape_num;
                 const double sm_gain =
-                    objective.shape_margin(i, make_profile(new_max, new_rms, new_arc)) - cur_sm;
+                    m_objective.shape_margin(m_index, make_profile(new_max, new_rms, new_arc)) -
+                    cur_sm;
                 const double total_gain = top_rw + sm_gain;
                 if (total_gain > best) {
                     best = total_gain;
@@ -407,21 +391,18 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit, const Objecti
 
         if (pick == n)
             break;
-        keep(pick);
-        if (count < budget && pick_seg < active.size()) {
+        st.keep(pick);
+        if (st.count < st.budget && pick_seg < active.size()) {
             const std::size_t a = active[pick_seg].a, c = active[pick_seg].c;
             active[pick_seg] = make_seg(a, pick);
             active.insert(active.begin() + static_cast<std::ptrdiff_t>(pick_seg + 1),
                           make_seg(pick, c));
-            refresh_wa(a, pick);
-            refresh_wa(pick, c);
+            st.refresh_where_at(a, pick);
+            st.refresh_where_at(pick, c);
         }
     }
-    for (std::size_t z = 0; z < fill.size() && count < budget; ++z)
-        keep(fill[z]);
-    for (std::size_t j = 1; j + 1 < n && count < budget; ++j)
-        keep(j);
-    return seq;
+    st.finish_with_fill(fill);
+    return std::move(st.seq);
 }
 
 // Shared per-kept-set segment, Where-At, and Range-box state for 1-opt refinement and point trades

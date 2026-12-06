@@ -44,6 +44,7 @@ add_library(engine
     src/evaluator/combined.cpp
     src/teacher/workloads.cpp
     src/teacher/objective.cpp
+    src/teacher/states.cpp
     src/teacher/curves.cpp
     src/teacher/greedy.cpp
     src/teacher/teacher.cpp
