@@ -250,19 +250,20 @@ not. They matter because the join metric is F1: simplification can make negative
 - **Computation:** in parallel, for each trajectory e:
   1. find its k+2 nearest neighbours (`query::knn`) and remove e itself;
   2. keep the first k as `top`;
-  3. compute `cutoff`, the distance to the (k+1)th neighbour, with `query::frechet_distance`. This cutoff remains a proxy used by value curves. Ranking kNN
-     uses `query::knn_distance`, shared with the evaluator.
+  3. compute `cutoff`, the distance to the (k+1)th neighbour, with
+     `query::continuous_frechet_distance`. This cutoff remains a proxy used by value curves.
+     Ranking kNN uses `query::knn_distance`, shared with the evaluator.
 - **Output:** one `KnnEntry` per trajectory.
 
-### `collect_pairs(db, eps_m, frechet, positives, negatives)` — internal
+### `collect_pairs(db, eps_m, positives, negatives)` — internal
 
 - **Why:** this gives the join term its training pairs: what should match (positives) and what
   shouldn't (negatives).
-- **Input:** the database, the threshold, the Fréchet variant, and output vectors.
+- **Input:** the database, the threshold, and output vectors.
 - **Computation:** scans all unordered pairs `(i, j)` in parallel, pruning pairs whose endpoints
-  exceed `eps_m`, and splits remaining pairs into `positives` (matching under `frechet_within`)
-  and `negatives`. The pairs at `join_eps_m` are cached; the extra thresholds are collected on
-  every load.
+  exceed `eps_m`, and splits remaining pairs into `positives` (matching under
+  `continuous_frechet_within`) and `negatives`. The pairs at `join_eps_m` are cached; the extra
+  thresholds are collected on every load.
 - **Output:** the filled vectors.
 
 ### `save` / `load` / `write_pairs` / `read_pairs` / `put` / `get` — internal
@@ -402,7 +403,7 @@ trajectory can't have a point in a box the original had none in.
 
 ### `match`, `held_out_match`, `original_within` — public
 
-- `match`: `query::frechet_within` with the term's threshold and the workload's Fréchet variant.
+- `match`: `query::continuous_frechet_within` with the term's threshold.
 - `held_out_match`: whether original `link.other` finds candidate i. Each pair's originals get a
   distance bracket once (discrete Fréchet from above, exact below the largest threshold; Hausdorff
   from below). With dev = `simplification_bound(i)`, upper + dev ≤ ε proves a hit and

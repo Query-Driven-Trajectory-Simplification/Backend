@@ -13,7 +13,6 @@ constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 evaluator::Scoretable all_scores(double value) {
     evaluator::Scoretable scores{};
     scores.knn.recall_at_k = value;
-    scores.knn.kendalls_tau_topk = value;
     scores.range_recall = value;
     scores.range_f1 = value;
     scores.where_at.within_radius = value;
@@ -104,13 +103,11 @@ TEST(NormalizeScores, AllMissingIsNan) {
 TEST(NormalizeScores, DiagnosticsNeverChangePrimaryScores) {
     const auto floor = all_scores(0.0);
     auto scores = all_scores(0.5);
-    scores.knn.kendalls_tau_topk = -1.0;
     scores.range_recall = 0.0;
     scores.where_at.within_radius = 1.0;
     scores.join.micro_f1 = 0.0;
     const auto normalized = evaluator::normalize_scores(scores, floor);
     EXPECT_DOUBLE_EQ(normalized.combined, 0.5);
-    EXPECT_DOUBLE_EQ(normalized.knn_kendalls_tau_topk, -1.0);
     EXPECT_DOUBLE_EQ(normalized.range_recall, 0.0);
     EXPECT_DOUBLE_EQ(normalized.where_at_within_radius, 1.0);
     scores.knn.recall_at_k = missing;

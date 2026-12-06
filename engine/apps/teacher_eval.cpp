@@ -12,9 +12,7 @@
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/pipeline/config.hpp"
 #include "backend/engine/pipeline/test_workloads.hpp"
-#include "backend/engine/query/frechet_helper.hpp"
 #include "backend/engine/query/join.hpp"
-#include "backend/engine/query/knn.hpp"
 #include "backend/engine/selection/bottom_up.hpp"
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/selector.hpp"
@@ -25,18 +23,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <format>
 #include <fstream>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <random>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,7 +42,6 @@
 namespace {
 
 using core::KeptPointsPerTrajectory;
-constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 // Between the training thresholds, so the teacher never saw them
 constexpr std::array kEvalEps{75.0, 125.0, 175.0};
 constexpr double kRdpAlpha = 0.25; // RDP_a025
@@ -64,11 +58,7 @@ struct Args {
     std::optional<std::vector<double>> train_eps;    // config: teacher.extra_join_eps_m
     std::optional<std::vector<double>> term_weights; // config: teacher.term_weights
     std::vector<double> eval_eps{kEvalEps.begin(), kEvalEps.end()};
-    bool knn_check = false;
-    bool diagnose = false;
     bool range_robustness = false;
-    std::size_t knn_outside = 0;               // ranked outsiders per query for the margin term
-    std::optional<std::uint64_t> pseudo_split; // re-split the database: tuning without the pool
 };
 
 template <typename T> std::vector<T> parse_list(const std::string &text) {
@@ -115,24 +105,15 @@ Args parse_args(int argc, char **argv) {
             if (args.term_weights->size() < 4 || args.term_weights->size() > teacher::kTermCount)
                 throw std::invalid_argument(
                     "--term-weights takes kNN,range,where-at,join[,shape[,margin]]");
-        } else if (key == "--knn-check")
-            args.knn_check = true;
-        else if (key == "--diagnose")
-            args.diagnose = true;
-        else if (key == "--range-robustness")
+        } else if (key == "--range-robustness")
             args.range_robustness = true;
-        else if (key == "--knn-outside")
-            args.knn_outside = std::stoull(value());
-        else if (key == "--pseudo-split")
-            args.pseudo_split = std::stoull(value());
         else if (key == "--no-baselines")
             args.baselines = false;
         else
             throw std::invalid_argument(
                 "unknown argument " + key +
                 " (--config --data --out --cache --seeds --shares --arms "
-                "--train-eps --term-weights --eval-eps --knn-check "
-                "--diagnose --range-robustness --knn-outside --pseudo-split --no-baselines)");
+                "--train-eps --term-weights --eval-eps --range-robustness --no-baselines)");
     }
     teacher::check_arms(args.arms);
     return args;
@@ -170,7 +151,6 @@ struct Arm {
     KeptPointsPerTrajectory kept;
     std::optional<teacher::Objective::Terms> metrics; // the teacher's, filled in before it is freed
     double j_t = 0.0;
-    double db_knn = std::numeric_limits<double>::quiet_NaN(); // --knn-check only
 };
 
 // glibc otherwise keeps freed memory in its thread arenas, and the process grows seed by seed
@@ -217,147 +197,6 @@ std::vector<Arm> baseline_arms(const core::TrajectoryDb &db, std::span<const dou
             {"BU_DAD_a1", share, select(db, AlgorithmType::BOTTOM_UP_DAD, proportional), {}});
     }
     return arms;
-}
-
-// Per trajectory: a bound on its own Fréchet deviation, and the held-out kNN and join answers it
-// lost (in the truth, not answered) or gained falsely. Join counts sum over every join workload
-// Held-out kNN: how far each true neighbour's distance moved, as a share of its deviation bound,
-// and recall when a false neighbour within (1 + eps) of the true k-th distance counts as a hit
-void diagnose_knn(std::ofstream &out, std::uint64_t seed, const Arm &arm,
-                  const core::TrajectoryDb &db, const core::TrajectoryDb &compressed,
-                  const query::KnnWorkload &workload, std::span<const double> deviation,
-                  std::span<const std::vector<std::size_t>> found) {
-    constexpr std::array kEps{0.01, 0.05, 0.1};
-    const std::size_t m = workload.entries.size();
-    std::vector<std::vector<double>> ratios(m);
-    std::vector<std::array<double, kEps.size()>> tolerant(m);
-    std::vector<double> recall(m, kNan);
-    core::parallel_for(m, [&](std::size_t q) {
-        const auto &truth = workload.entries[q].reference;
-        if (truth.empty())
-            return;
-        const auto query = workload.queries.trajectory(workload.entries[q].query_index);
-        auto distance = [&](const core::TrajectoryView &t) {
-            return query::continuous_frechet_distance(query, t);
-        };
-        for (const auto i : truth)
-            if (deviation[i] > 0)
-                ratios[q].push_back(
-                    (distance(compressed.trajectory(i)) - distance(db.trajectory(i))) /
-                    deviation[i]);
-        const double kth = distance(db.trajectory(truth.back()));
-        std::size_t hits = 0;
-        std::array<std::size_t, kEps.size()> near{};
-        for (const auto j : found[q]) {
-            if (std::ranges::find(truth, j) != truth.end()) {
-                ++hits;
-                continue;
-            }
-            const double d = distance(db.trajectory(j));
-            for (std::size_t e = 0; e < kEps.size(); ++e)
-                near[e] += d <= (1.0 + kEps[e]) * kth;
-        }
-        const auto k = static_cast<double>(truth.size());
-        recall[q] = static_cast<double>(hits) / k;
-        for (std::size_t e = 0; e < kEps.size(); ++e)
-            tolerant[q][e] = static_cast<double>(hits + near[e]) / k;
-    });
-    std::vector<double> all;
-    for (const auto &r : ratios)
-        all.insert(all.end(), r.begin(), r.end());
-    std::ranges::sort(all);
-    auto quantile = [&](double p) {
-        return all.empty() ? kNan : all[static_cast<std::size_t>(p * (all.size() - 1))];
-    };
-    double mean = 0, positive = 0;
-    for (const double r : all) {
-        mean += r;
-        positive += r > 0;
-    }
-    if (!all.empty()) {
-        mean /= static_cast<double>(all.size());
-        positive /= static_cast<double>(all.size());
-    }
-    double sum = 0;
-    std::array<double, kEps.size()> sums{};
-    std::size_t count = 0;
-    for (std::size_t q = 0; q < m; ++q) {
-        if (std::isnan(recall[q]))
-            continue;
-        ++count;
-        sum += recall[q];
-        for (std::size_t e = 0; e < kEps.size(); ++e)
-            sums[e] += tolerant[q][e];
-    }
-    const auto c = static_cast<double>(std::max<std::size_t>(count, 1));
-    out << std::format("{},{},{},{},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},"
-                       "{:.4f}\n",
-                       seed, arm.share, arm.name, all.size(), quantile(0.1), quantile(0.5),
-                       quantile(0.9), mean, positive, sum / c, sums[0] / c, sums[1] / c,
-                       sums[2] / c, quantile(0.99));
-    out.flush();
-}
-
-void diagnose(std::ofstream &out, std::ofstream &knn_out, std::uint64_t seed, const Arm &arm,
-              const core::TrajectoryDb &db, const core::TrajectoryDb &compressed,
-              const evaluator::Workloads &test) {
-    const std::size_t n = db.size();
-    std::vector<double> deviation(n);
-    core::parallel_for(n, [&](std::size_t i) {
-        deviation[i] = teacher::simplification_bound(db.trajectory(i), compressed.trajectory(i));
-    });
-    std::vector<std::size_t> knn_truth(n), knn_lost(n), knn_false(n);
-    if (test.knn) {
-        std::unordered_map<std::int32_t, std::size_t> index;
-        for (std::size_t i = 0; i < n; ++i)
-            index[db.trajectory(i).trajectory_id] = i;
-        const auto answers = evaluator::evaluate_knn(compressed, *test.knn).answers;
-        std::vector<std::vector<std::size_t>> found(answers.size());
-        for (std::size_t q = 0; q < answers.size(); ++q) {
-            const auto &truth = test.knn->entries[q].reference;
-            for (const auto id : answers[q].neighbors)
-                found[q].push_back(index.at(id));
-            for (const auto i : truth) {
-                ++knn_truth[i];
-                knn_lost[i] += std::ranges::find(found[q], i) == found[q].end();
-            }
-            for (const auto i : found[q])
-                knn_false[i] += std::ranges::find(truth, i) == truth.end();
-        }
-        diagnose_knn(knn_out, seed, arm, db, compressed, *test.knn, deviation, found);
-    }
-    std::vector<std::size_t> join_truth(n), join_lost(n), join_false(n);
-    std::vector<const query::JoinWorkload *> joins;
-    if (test.join)
-        joins.push_back(test.join);
-    for (const auto &workload : test.join_grid)
-        if (&workload != test.join)
-            joins.push_back(&workload);
-    for (const auto *workload : joins) {
-        std::vector<std::pair<std::size_t, std::size_t>> matched;
-        evaluator::evaluate_join(compressed, *workload, &matched);
-        std::ranges::sort(matched);
-        for (std::size_t e = 0; e < workload->entries.size(); ++e) {
-            const auto &entry = workload->entries[e];
-            for (const auto i : entry.reference) {
-                ++join_truth[i];
-                join_lost[i] += !std::ranges::binary_search(
-                    matched, std::pair<std::size_t, std::size_t>{entry.query_index, i});
-            }
-        }
-        std::unordered_map<std::size_t, std::size_t> entry_of;
-        for (std::size_t e = 0; e < workload->entries.size(); ++e)
-            entry_of[workload->entries[e].query_index] = e;
-        for (const auto &[q, i] : matched)
-            join_false[i] +=
-                !std::ranges::binary_search(workload->entries[entry_of.at(q)].reference, i);
-    }
-    for (std::size_t i = 0; i < n; ++i)
-        out << std::format("{},{},{},{},{},{},{:.3f},{},{},{},{},{},{}\n", seed, arm.share,
-                           arm.name, i, db.trajectory(i).size(), arm.kept[i].size(), deviation[i],
-                           knn_truth[i], knn_lost[i], knn_false[i], join_truth[i], join_lost[i],
-                           join_false[i]);
-    out.flush();
 }
 
 void validate(const Arm &arm, const core::TrajectoryDb &db) {
@@ -580,11 +419,11 @@ int main(int argc, char **argv) try {
     const auto all = io::load_trajectories(base_config.data_path);
     std::cerr << std::format("loaded {} trajectories, {} points\n", all.size(), all.num_points());
 
-    auto results = open_csv(
-        args.out / "results.csv",
-        "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,"
-        "where_at_within_radius,join_micro_f1,knn_tau,norm_knn,norm_range,norm_where_at,norm_join,"
-        "J4,J_T,eval_s,norm_join_main,J_T4");
+    auto results =
+        open_csv(args.out / "results.csv",
+                 "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,"
+                 "where_at_within_radius,join_micro_f1,norm_knn,norm_range,norm_where_at,norm_join,"
+                 "J4,J_T,eval_s,norm_join_main,J_T4");
     auto floors =
         open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_at_avg_hit,join_f1");
     auto thresholds = open_csv(args.out / "thresholds.csv",
@@ -596,22 +435,6 @@ int main(int argc, char **argv) try {
     auto budgets = open_csv(args.out / "budgets.csv", "seed,share,arm,points,budget");
     auto timings = open_csv(args.out / "timings.csv", "seed,step,seconds");
     auto hashes = open_csv(args.out / "kept_hashes.csv", "seed,share,arm,hash");
-    std::ofstream knn_check;
-    if (args.knn_check)
-        knn_check = open_csv(args.out / "knn_check.csv",
-                             "seed,share,arm,proxy_recall,db_recall,test_recall,norm_proxy,"
-                             "norm_db,norm_test");
-    std::ofstream diagnostics;
-    if (args.diagnose)
-        diagnostics = open_csv(args.out / "trajectories.csv",
-                               "seed,share,arm,trajectory,points,kept,deviation,knn_truth,"
-                               "knn_lost,knn_false,join_truth,join_lost,join_false");
-    std::ofstream knn_diagnostics;
-    if (args.diagnose)
-        knn_diagnostics =
-            open_csv(args.out / "knn_diagnostics.csv",
-                     "seed,share,arm,pairs,shift_p10,shift_p50,shift_p90,shift_mean,shift_positive,"
-                     "recall,recall_eps01,recall_eps05,recall_eps10,shift_p99");
     std::ofstream range_robustness;
     if (args.range_robustness)
         range_robustness = open_csv(
@@ -624,33 +447,18 @@ int main(int argc, char **argv) try {
         release_free_memory();
         auto config = base_config;
         config.seed = seed;
-        // Pseudo split: the database is split again and stands in for everything; the real query
-        // pool is never read. Its own cache, as the database differs
-        const auto outer = split::split(all, config.split, seed);
-        std::optional<core::TrajectoryDb> inner;
-        if (args.pseudo_split)
-            inner = core::subset(all, outer.database);
-        const auto &source = inner ? *inner : all;
-        const auto parts =
-            args.pseudo_split ? split::split(source, config.split, *args.pseudo_split) : outer;
-        const auto cache_dir = args.pseudo_split ? config.teacher.cache_dir /
-                                                       std::format("pseudo_{}", *args.pseudo_split)
-                                                 : config.teacher.cache_dir;
-        const auto db = core::subset(source, parts.database);
-        std::cerr << std::format(
-            "seed {}: database {} trajectories, {} points{}\n", seed, db.size(), db.num_points(),
-            args.pseudo_split ? std::format(" (pseudo split {})", *args.pseudo_split) : "");
+        const auto parts = split::split(all, config.split, seed);
+        const auto &cache_dir = config.teacher.cache_dir;
+        const auto db = core::subset(all, parts.database);
+        std::cerr << std::format("seed {}: database {} trajectories, {} points\n", seed, db.size(),
+                                 db.num_points());
 
         // Database only
         auto start = std::chrono::steady_clock::now();
         auto workloads = teacher::load_or_build_workloads(
             db, pipeline::teacher_workload_config(config), seed, cache_dir);
-        const std::size_t outside = args.knn_outside > 0 ? args.knn_outside
-                                    : config.teacher.term_weights[teacher::Objective::Margin] > 0
-                                        ? teacher::kMarginOutside
-                                        : 0;
-        if (outside > 0)
-            teacher::add_ranked_neighbours(db, workloads, outside, seed, cache_dir);
+        if (config.teacher.term_weights[teacher::Objective::Margin] > 0)
+            teacher::add_ranked_neighbours(db, workloads, teacher::kMarginOutside, seed, cache_dir);
         std::optional<teacher::Teacher> model;
         model.emplace(db, std::move(workloads), pipeline::teacher_objective_config(config), seed);
         timings << std::format("{},teacher_setup,{:.2f}\n", seed, core::seconds_since(start));
@@ -680,19 +488,14 @@ int main(int argc, char **argv) try {
 
         // What the evaluation needs from the teacher, so it is freed before the held-out workloads
         const auto floor_db = core::materialize(db, core::endpoints_only(db));
-        double db_knn_floor = kNan;
         teacher::Objective::Terms teacher_floors{};
         {
             const auto &objective = model->objective();
             teacher_floors = objective.floors();
-            if (args.knn_check)
-                db_knn_floor = objective.knn_recall(floor_db);
             for (auto &arm : arms) {
                 if (!arm.metrics)
                     arm.metrics = objective.metrics(arm.kept);
                 arm.j_t = objective.total(*arm.metrics);
-                if (args.knn_check)
-                    arm.db_knn = objective.knn_recall(core::materialize(db, arm.kept));
             }
         }
         model.reset();
@@ -700,7 +503,7 @@ int main(int argc, char **argv) try {
 
         // Held-out data from here on
         start = std::chrono::steady_clock::now();
-        const auto pool = core::subset(source, parts.queries);
+        const auto pool = core::subset(all, parts.queries);
         const pipeline::TestWorkloads test_workloads(db, pool, config);
         // Held-out joins at other thresholds: does the join gain hold beyond the ones trained on?
         std::vector<query::JoinWorkload> other_joins;
@@ -740,13 +543,12 @@ int main(int argc, char **argv) try {
                  norm(teacher::Objective::WhereAt) + norm(teacher::Objective::Join)) /
                 4.0;
             results << std::format(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed,
-                arm.share, arm.name, allocation::total_budget(db, arm.share),
-                scores.knn.recall_at_k, scores.range_f1, scores.where_at.average_hit,
-                scores.join.f1, scores.where_at.within_radius, scores.join.micro_f1,
-                scores.knn.kendalls_tau_topk, normalized.knn, normalized.range, normalized.where_at,
-                normalized.join, normalized.combined, arm.j_t, core::seconds_since(start),
-                normalized.join_f1, j_t4);
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed, arm.share,
+                arm.name, allocation::total_budget(db, arm.share), scores.knn.recall_at_k,
+                scores.range_f1, scores.where_at.average_hit, scores.join.f1,
+                scores.where_at.within_radius, scores.join.micro_f1, normalized.knn,
+                normalized.range, normalized.where_at, normalized.join, normalized.combined,
+                arm.j_t, core::seconds_since(start), normalized.join_f1, j_t4);
 
             for (std::size_t k = 0; k < other_joins.size(); ++k) {
                 const auto &workload = other_joins[k];
@@ -763,16 +565,6 @@ int main(int argc, char **argv) try {
                                  norm(teacher::Objective::Join), normalized.knn, normalized.range,
                                  normalized.where_at, normalized.join,
                                  norm(teacher::Objective::Shape), norm(teacher::Objective::Margin));
-            if (args.knn_check) {
-                knn_check << std::format("{},{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
-                                         teacher_metrics[teacher::Objective::Knn], arm.db_knn,
-                                         scores.knn.recall_at_k, norm(teacher::Objective::Knn),
-                                         (arm.db_knn - db_knn_floor) / (1.0 - db_knn_floor),
-                                         normalized.knn);
-                knn_check.flush();
-            }
-            if (args.diagnose && (teacher::is_arm(arm.name) || arm.name == "RDP_a0"))
-                diagnose(diagnostics, knn_diagnostics, seed, arm, db, compressed, test);
             if (rr_suites) {
                 const auto seg = evaluate_seg_range(compressed, rr_suites->seg1k);
                 const double f500 =

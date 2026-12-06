@@ -14,7 +14,6 @@ struct NormalizedScores {
     static constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
     double knn_recall_at_k = missing;
-    double knn_kendalls_tau_topk = missing;
     double range_recall = missing;
     double range_f1 = missing;
     double where_at_within_radius = missing;

@@ -10,8 +10,7 @@ namespace pipeline {
 namespace {
 
 void print_scores(const evaluator::Scoretable &scores) {
-    std::cout << "  knn top-k tau: " << scores.knn.kendalls_tau_topk
-              << ", recall@k: " << scores.knn.recall_at_k << " (" << scores.knn.query_count
+    std::cout << "  knn recall@k: " << scores.knn.recall_at_k << " (" << scores.knn.query_count
               << " queries)\n";
     std::cout << "  where-at: average hit=" << scores.where_at.average_hit
               << ", within radius=" << scores.where_at.within_radius << '\n';

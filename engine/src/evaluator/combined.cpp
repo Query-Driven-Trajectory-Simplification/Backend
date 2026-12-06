@@ -52,8 +52,6 @@ double normalize(double score, double floor) {
 NormalizedScores normalize_scores(const Scoretable &scores, const Scoretable &floor) {
     NormalizedScores result;
     result.knn_recall_at_k = normalize(scores.knn.recall_at_k, floor.knn.recall_at_k);
-    result.knn_kendalls_tau_topk =
-        normalize(scores.knn.kendalls_tau_topk, floor.knn.kendalls_tau_topk);
     result.range_recall = normalize(scores.range_recall, floor.range_recall);
     result.range_f1 = normalize(scores.range_f1, floor.range_f1);
     result.where_at_within_radius =
