@@ -11,13 +11,9 @@
 
 namespace query {
 
-enum class JoinMode { HeldOut, Self };
-
 struct JoinConfig {
-    std::size_t query_count = 10;      // 0 = use every trajectory in the query pool
-    double eps_m = 500.0;              // join threshold in metres, must be positive
-    JoinMode mode = JoinMode::HeldOut; // Self ignores query_count and the query pool
-    FrechetVariant frechet = FrechetVariant::Continuous;
+    std::size_t query_count = 10; // 0 = use every trajectory in the query pool
+    double eps_m = 500.0;         // join threshold in metres, must be positive
 };
 
 struct JoinQuery {
@@ -27,25 +23,16 @@ struct JoinQuery {
 };
 
 struct JoinWorkload {
-    // In Self mode this stores original endpoints/IDs for validation, not query inputs.
     core::TrajectoryDb queries;
     std::vector<JoinQuery> entries;
     double eps_m = 0.0;
-    JoinMode mode = JoinMode::HeldOut;
-    FrechetVariant frechet = FrechetVariant::Continuous;
-    // Self entries contain only indices j > i; both operands are evaluated compressed.
 };
 
 // Samples query_count trajectories from query_pool (the held-out split) and stores their join
-// result in original as the reference answer. Self mode delegates to generate_self_join.
+// result in original as the reference answer.
 JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
                                    const core::TrajectoryDb &query_pool,
                                    const JoinConfig &config = {}, std::uint64_t seed = 42);
-
-// All unordered database pairs, endpoint-pruned, with reference truth on originals.
-// No held-out queries or sampling. Nonempty trajectories must retain their endpoints/IDs/order.
-JoinWorkload generate_self_join(const core::TrajectoryDb &original, double eps_m = 500.0,
-                                FrechetVariant variant = FrechetVariant::Continuous);
 
 // Throws std::invalid_argument unless every threshold in eps_m is finite, positive, distinct and
 // differs from main_eps_m. name says which setting in the message
@@ -53,7 +40,6 @@ void check_extra_thresholds(std::span<const double> eps_m, double main_eps_m,
                             std::string_view name);
 
 std::vector<std::size_t> join(const core::TrajectoryDb &trajectories,
-                              const core::TrajectoryView &query, double eps,
-                              FrechetVariant variant = FrechetVariant::Continuous);
+                              const core::TrajectoryView &query, double eps);
 
 } // namespace query

@@ -25,7 +25,6 @@ struct WorkloadConfig {
     std::size_t k = 10;
     double join_eps_m = 150.0;
     std::vector<double> extra_join_eps_m;
-    query::FrechetVariant frechet = query::FrechetVariant::Continuous;
     query::RangeConfig range{.query_count = kRangeQueryCount};
     query::WhereAtConfig where_at;
 };
@@ -55,7 +54,6 @@ struct ExtraJoin {
 struct TeacherWorkloads {
     std::size_t k = 0;
     double join_eps_m = 0.0;
-    query::FrechetVariant frechet = query::FrechetVariant::Continuous;
     std::vector<KnnEntry> knn;       // one per database trajectory
     std::vector<JoinPair> positives; // self-join pairs
     std::vector<JoinPair> negatives; // endpoint candidates that are not pairs
@@ -80,9 +78,5 @@ inline constexpr std::size_t kMarginOutside = 5; // outsiders per query the marg
 void add_ranked_neighbours(const core::TrajectoryDb &db, TeacherWorkloads &workloads,
                            std::size_t depth, std::uint64_t seed,
                            const std::filesystem::path &cache_dir);
-
-// The self-kNN test workload from the cached lists: every valid database query with its k nearest
-// others. They depend on the database alone, so they are what a fresh build would give
-query::KnnWorkload self_knn_workload(const TeacherWorkloads &workloads, double p);
 
 } // namespace teacher

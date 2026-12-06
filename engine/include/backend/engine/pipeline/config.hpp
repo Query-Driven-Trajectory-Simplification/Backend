@@ -4,7 +4,6 @@
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
-#include "backend/engine/query/route_clustering.hpp"
 #include "backend/engine/query/where_at_query.hpp"
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/split/split.hpp"
@@ -34,10 +33,8 @@ struct Config {
     query::WhereAtConfig where_at;
     evaluator::WhereAtScoringConfig where_at_scoring;
     query::JoinConfig join;
-    bool self_join = false; // diagnostic, outside J4
-    // Extra thresholds averaged into the join and clustering scores
+    // Extra thresholds averaged into the join score
     std::vector<double> join_score_eps_m;
-    query::RouteClusteringConfig clustering;
     teacher::TeacherConfig teacher;
     struct StudentConfig {
         int rb_passes = 2;

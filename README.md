@@ -1,7 +1,7 @@
 # Query-Driven Trajectory Simplification
 
 C++ backend for simplifying GPS trajectories under a point budget and measuring how well the
-simplified data still answers kNN, range and where-at-time queries.
+simplified data still answers kNN, range, where-at-time and similarity join queries.
 
 ## Requirements
 
@@ -82,9 +82,7 @@ are added to it. A key may be set in only one file.
 | `range` | Box size (m), time window (s) and sampling limits for range queries |
 | `where_at` | Probes per trajectory and max time gap (s) between points to probe |
 | `where_at_scoring` | Tolerance range (m) for the primary average-hit score, and the hit radius (m) for the within-radius diagnostic |
-| `frechet` | Fréchet variant for kNN, join and clustering: `Discrete` (kept vertices only, the default) or `Continuous` (polyline distance, unaffected by adding a vertex on an edge) |
-| `join` | `mode`, threshold `eps_m` (m), `query_count` and `self_join`. `HeldOut` (the default) joins `query_count` original trajectories from the query split (`0` = all) against the simplified database. `Self` joins the database with itself, both sides simplified. `self_join: true` also scores the self join next to a held-out join, as a diagnostic outside the combined score. `score_eps_m` lists more thresholds: the combined score's join term then averages the normalised join at `eps_m` and at each of them |
-| `clustering` | Route clustering metric: `enabled`, neighbour threshold `eps_m` (m) and `min_size` per cluster. Reuses the self join when one is scored with the same eps |
+| `join` | Threshold `eps_m` (m) and `query_count` (`0` = every trajectory in the query split) for held-out similarity join under continuous Fréchet distance. `score_eps_m` lists additional thresholds averaged into the combined score's join term |
 | `allocation_alphas` | Allocation exponents to test: budgets follow size^α (`1` = size-proportional, `0` = equal). Exports for α ≠ 1 get an `_a<α>` suffix |
 
 `RDP_GLOBAL` is database-wide top-down PED: reserve endpoints, then repeatedly split the
@@ -132,9 +130,13 @@ engine/                 Simplification and evaluation
 ├── split/              Train/query split
 ├── selection/          Simplification algorithms (RDP, SED, UNIFORM)
 ├── allocation/         Distributing the point budget across trajectories
-├── query/              Query workload generation (kNN, range, where-at)
+├── query/              Query workload generation (kNN, range, where-at, join)
 ├── evaluator/          Scoring simplified data against the original
+├── teacher/            Offline multi-query teacher solver
+├── student/            Fast two-stage student inference and point selection
 └── pipeline/           Config parsing and the end-to-end run
+
+student/                Python training scripts for the student model
 ```
 
 Each engine module has its header in `include/backend/engine/<module>/` and its source in `src/<module>/`.
