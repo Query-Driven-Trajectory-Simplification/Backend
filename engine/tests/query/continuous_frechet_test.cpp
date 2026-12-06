@@ -184,8 +184,7 @@ TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
     for (std::size_t i = 0; i < pool.size(); ++i) {
         got += workload.entries[i].reference.size();
         for (std::size_t j = 0; j < db.size(); ++j)
-            expected +=
-                query::continuous_frechet_within(pool.trajectory(i), db.trajectory(j), eps);
+            expected += query::continuous_frechet_within(pool.trajectory(i), db.trajectory(j), eps);
     }
     EXPECT_EQ(got, expected);
     const auto scores = evaluator::evaluate_join(db, workload);

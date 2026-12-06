@@ -662,15 +662,14 @@ int main(int argc, char **argv) try {
         "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,"
         "where_at_within_radius,join_micro_f1,knn_tau,norm_knn,norm_range,norm_where_at,norm_join,"
         "J4,J_T,eval_s,norm_join_main,J_T4");
-    auto floors = open_csv(args.out / "floors.csv",
-                           "seed,knn_recall,range_f1,where_at_avg_hit,join_f1");
-    auto thresholds =
-        open_csv(args.out / "thresholds.csv",
-                 "seed,share,arm,eps_m,join_f1,norm_join,recall,teacher_threshold");
-    auto terms = open_csv(
-        args.out / "terms.csv",
-        "seed,share,arm,teacher_knn,teacher_range,teacher_where_at,teacher_join,"
-        "norm_knn,norm_range,norm_where_at,norm_join,teacher_shape,teacher_margin");
+    auto floors =
+        open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_at_avg_hit,join_f1");
+    auto thresholds = open_csv(args.out / "thresholds.csv",
+                               "seed,share,arm,eps_m,join_f1,norm_join,recall,teacher_threshold");
+    auto terms =
+        open_csv(args.out / "terms.csv",
+                 "seed,share,arm,teacher_knn,teacher_range,teacher_where_at,teacher_join,"
+                 "norm_knn,norm_range,norm_where_at,norm_join,teacher_shape,teacher_margin");
     auto budgets = open_csv(args.out / "budgets.csv", "seed,share,arm,points,budget");
     auto timings = open_csv(args.out / "timings.csv", "seed,step,seconds");
     auto hashes = open_csv(args.out / "kept_hashes.csv", "seed,share,arm,hash");
@@ -823,22 +822,22 @@ int main(int argc, char **argv) try {
                  norm(teacher::Objective::WhereAt) + norm(teacher::Objective::Join)) /
                 4.0;
             results << std::format(
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed, arm.share,
-                arm.name, allocation::total_budget(db, arm.share), scores.knn.recall_at_k,
-                scores.range_f1, scores.where_at.average_hit, scores.join.f1,
-                scores.where_at.within_radius, scores.join.micro_f1, scores.knn.kendalls_tau_topk,
-                normalized.knn, normalized.range, normalized.where_at, normalized.join,
-                normalized.combined, arm.j_t, core::seconds_since(start), normalized.join_f1, j_t4);
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed,
+                arm.share, arm.name, allocation::total_budget(db, arm.share),
+                scores.knn.recall_at_k, scores.range_f1, scores.where_at.average_hit,
+                scores.join.f1, scores.where_at.within_radius, scores.join.micro_f1,
+                scores.knn.kendalls_tau_topk, normalized.knn, normalized.range, normalized.where_at,
+                normalized.join, normalized.combined, arm.j_t, core::seconds_since(start),
+                normalized.join_f1, j_t4);
 
             for (std::size_t k = 0; k < other_joins.size(); ++k) {
                 const auto &workload = other_joins[k];
                 const auto join_scores = evaluator::evaluate_join(compressed, workload);
                 const bool teacher_threshold = trained_on(config, workload.eps_m);
-                thresholds << std::format("{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
-                                          workload.eps_m, join_scores.f1,
-                                          (join_scores.f1 - other_floor[k]) /
-                                              (1.0 - other_floor[k]),
-                                          join_scores.recall, teacher_threshold ? 1 : 0);
+                thresholds << std::format(
+                    "{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name, workload.eps_m,
+                    join_scores.f1, (join_scores.f1 - other_floor[k]) / (1.0 - other_floor[k]),
+                    join_scores.recall, teacher_threshold ? 1 : 0);
             }
             terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
                                  arm.name, norm(teacher::Objective::Knn),
@@ -885,10 +884,8 @@ int main(int argc, char **argv) try {
                                            db.trajectory(i).size(), arm.kept[i].size());
             for (auto *out : {&results, &thresholds, &terms, &budgets})
                 out->flush();
-            std::cerr << std::format(
-                "seed {} {} {:g}: J4 {:.4f}, J4-self {:.4f}, join {:.4f}, self join {:.4f}\n", seed,
-                arm.name, arm.share, normalized.combined, normalized.combined_self, normalized.join,
-                normalized.self_join);
+            std::cerr << std::format("seed {} {} {:g}: J4 {:.4f}, join {:.4f}\n", seed, arm.name,
+                                     arm.share, normalized.combined, normalized.join);
         }
         timings.flush();
         floors.flush();

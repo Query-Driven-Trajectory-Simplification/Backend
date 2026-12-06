@@ -426,11 +426,10 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     std::vector<query::JoinWorkload> unseen_joins;
     std::vector<double> unseen_floors;
     for (double eps : {75.0, 125.0, 175.0}) {
-        unseen_joins.push_back(query::generate_join_queries(db, pool,
-                                                            {.query_count = config.join.query_count,
-                                                             .eps_m = eps,
-                                                             .frechet = config.join.frechet},
-                                                            seed));
+        unseen_joins.push_back(query::generate_join_queries(
+            db, pool,
+            {.query_count = config.join.query_count, .eps_m = eps, .frechet = config.join.frechet},
+            seed));
         unseen_floors.push_back(evaluator::evaluate_join(floor_db, unseen_joins.back()).f1);
     }
 

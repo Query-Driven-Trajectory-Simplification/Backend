@@ -3,6 +3,7 @@
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
+#include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 
 #include <algorithm>
@@ -81,7 +82,8 @@ std::vector<KnnEntry> build_knn(const core::TrajectoryDb &db, const WorkloadConf
     return result;
 }
 
-// Endpoint-compatible original pairs at eps_m, split into true matches and potential false positives
+// Endpoint-compatible original pairs at eps_m, split into true matches and potential false
+// positives
 void collect_pairs(const core::TrajectoryDb &db, double eps_m, query::FrechetVariant frechet,
                    std::vector<JoinPair> &positives, std::vector<JoinPair> &negatives) {
     if (!std::isfinite(eps_m) || eps_m <= 0.0)
