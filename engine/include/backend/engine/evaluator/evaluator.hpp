@@ -25,8 +25,7 @@ struct Workloads {
     std::span<const query::JoinWorkload> join_grid = {};
 };
 
-// Scores are in [0, 1], or NaN if a metric could not be computed.
-struct ScoreTable {
+struct Scoretable {
     KnnScores knn;
     double range_recall = std::numeric_limits<double>::quiet_NaN();
     WhereAtScores where_at;
