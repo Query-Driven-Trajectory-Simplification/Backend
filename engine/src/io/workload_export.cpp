@@ -365,9 +365,10 @@ void export_teacher_trace(const std::filesystem::path &dir, std::string_view nam
 void export_student_choices(const std::filesystem::path &dir, std::string_view name,
                             const core::TrajectoryDb &database,
                             std::span<const std::size_t> budgets,
-                            std::span<const student::SelectorWeights> weights) {
+                            std::span<const student::SelectorWeights> weights, bool held_out) {
     arrow::Int32Builder ids, points, budget_column;
     arrow::DoubleBuilder geo, where_at, range;
+    arrow::BooleanBuilder held_out_column;
     for (std::size_t i = 0; i < database.size(); ++i) {
         const auto trajectory = database.trajectory(i);
         check_arrow(ids.Append(trajectory.trajectory_id));
@@ -376,16 +377,90 @@ void export_student_choices(const std::filesystem::path &dir, std::string_view n
         check_arrow(geo.Append(weights[i].w_geo));
         check_arrow(where_at.Append(weights[i].w_wa));
         check_arrow(range.Append(weights[i].w_rng));
+        check_arrow(held_out_column.Append(held_out));
     }
     const auto schema = arrow::schema(
         {arrow::field("trajectory_id", arrow::int32()), arrow::field("points", arrow::int32()),
          arrow::field("budget", arrow::int32()), arrow::field("w_geo", arrow::float64()),
-         arrow::field("w_where_at", arrow::float64()), arrow::field("w_range", arrow::float64())});
+         arrow::field("w_where_at", arrow::float64()), arrow::field("w_range", arrow::float64()),
+         arrow::field("held_out", arrow::boolean())});
     replace_parquet(
         arrow::Table::Make(schema, {unwrap(ids.Finish()), unwrap(points.Finish()),
                                     unwrap(budget_column.Finish()), unwrap(geo.Finish()),
-                                    unwrap(where_at.Finish()), unwrap(range.Finish())}),
+                                    unwrap(where_at.Finish()), unwrap(range.Finish()),
+                                    unwrap(held_out_column.Finish())}),
         dir / std::format("student_trajectories_{}.parquet", name));
+}
+
+void export_student_heldout(const std::filesystem::path &dir, std::string_view name,
+                            const core::TrajectoryDb &database,
+                            std::span<const std::size_t> budgets,
+                            std::span<const std::size_t> teacher_budgets,
+                            std::span<const student::SelectorWeights> weights,
+                            const core::KeptPointsPerTrajectory &kept) {
+    arrow::Int32Builder ids, points, budget_column, teacher_column;
+    arrow::DoubleBuilder geo, where_at, range;
+    for (std::size_t i = 0; i < database.size(); ++i) {
+        const auto trajectory = database.trajectory(i);
+        check_arrow(ids.Append(trajectory.trajectory_id));
+        check_arrow(points.Append(static_cast<std::int32_t>(trajectory.size())));
+        check_arrow(budget_column.Append(static_cast<std::int32_t>(budgets[i])));
+        if (teacher_budgets.empty())
+            check_arrow(teacher_column.AppendNull());
+        else
+            check_arrow(teacher_column.Append(static_cast<std::int32_t>(teacher_budgets[i])));
+        check_arrow(geo.Append(weights[i].w_geo));
+        check_arrow(where_at.Append(weights[i].w_wa));
+        check_arrow(range.Append(weights[i].w_rng));
+    }
+    const auto schema = arrow::schema(
+        {arrow::field("trajectory_id", arrow::int32()), arrow::field("points", arrow::int32()),
+         arrow::field("budget", arrow::int32()), arrow::field("teacher_budget", arrow::int32()),
+         arrow::field("w_geo", arrow::float64()), arrow::field("w_where_at", arrow::float64()),
+         arrow::field("w_range", arrow::float64())});
+    std::filesystem::create_directories(dir);
+    replace_parquet(
+        arrow::Table::Make(schema, {unwrap(ids.Finish()), unwrap(points.Finish()),
+                                    unwrap(budget_column.Finish()), unwrap(teacher_column.Finish()),
+                                    unwrap(geo.Finish()), unwrap(where_at.Finish()),
+                                    unwrap(range.Finish())}),
+        dir / std::format("student_heldout_{}.parquet", name));
+    write_trajectory_parquet(core::materialize(database, kept),
+                             dir / std::format("student_heldout_kept_{}.parquet", name));
+}
+
+void export_student_curves(const std::filesystem::path &dir, std::string_view name,
+                           const core::TrajectoryDb &database, std::span<const float> log_anchors,
+                           std::span<const double> curves,
+                           std::span<const std::pair<double, double>> prices) {
+    arrow::Int32Builder ids;
+    arrow::DoubleBuilder budgets, values;
+    for (std::size_t i = 0; i < database.size(); ++i) {
+        const auto id = database.trajectory(i).trajectory_id;
+        for (std::size_t a = 0; a < log_anchors.size(); ++a) {
+            check_arrow(ids.Append(id));
+            check_arrow(budgets.Append(std::exp(static_cast<double>(log_anchors[a]))));
+            check_arrow(values.Append(curves[i * log_anchors.size() + a]));
+        }
+    }
+    std::filesystem::create_directories(dir);
+    replace_parquet(
+        arrow::Table::Make(arrow::schema({arrow::field("trajectory_id", arrow::int32()),
+                                          arrow::field("budget", arrow::float64()),
+                                          arrow::field("value", arrow::float64())}),
+                           {unwrap(ids.Finish()), unwrap(budgets.Finish()),
+                            unwrap(values.Finish())}),
+        dir / std::format("student_curves_{}.parquet", name));
+    arrow::DoubleBuilder shares, levels;
+    for (const auto &[share, price] : prices) {
+        check_arrow(shares.Append(share * 100.0));
+        check_arrow(levels.Append(price));
+    }
+    replace_parquet(
+        arrow::Table::Make(arrow::schema({arrow::field("share_pct", arrow::float64()),
+                                          arrow::field("price", arrow::float64())}),
+                           {unwrap(shares.Finish()), unwrap(levels.Finish())}),
+        dir / std::format("student_prices_{}.parquet", name));
 }
 
 void export_scores(const std::filesystem::path &dir, std::string_view name,

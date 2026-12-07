@@ -97,17 +97,40 @@ void run(const Config &config) {
     std::optional<student::StudentModel> student_model;
     std::optional<student::StudentInputs> student_inputs;
     double features_seconds = 0;
-    if (config.student.model) {
-        student_model = student::load_model(*config.student.model);
-        student_inputs = timed(features_seconds, [&] {
-            return student::build_student_inputs(database, config.range,
-                                                 student_selector_shape(config));
+    struct HeldOutHalf {
+        std::vector<std::size_t> indices;
+        core::TrajectoryDb db;
+        student::StudentInputs inputs;
+        student::StudentModel model;
+    };
+    std::vector<HeldOutHalf> heldout;
+    for (int half = 0; half < static_cast<int>(config.student.heldout_models.size()); ++half) {
+        auto indices = student::half_indices(database.size(), config.seed, 0, half);
+        auto db = core::subset(database, indices);
+        double seconds = 0;
+        auto inputs = timed(seconds, [&] {
+            return student::build_student_inputs(db, config.range, student_selector_shape(config));
         });
-        auto log = *config.student.model;
-        log += ".training.csv";
-        if (config.export_results && std::filesystem::exists(log))
-            std::filesystem::copy_file(log, config.export_dir / "student_training.csv",
-                                       std::filesystem::copy_options::overwrite_existing);
+        features_seconds += seconds;
+        heldout.push_back({std::move(indices), std::move(db), std::move(inputs),
+                           student::load_model(config.student.heldout_models[1 - half])});
+    }
+    if (config.student.model) {
+        if (heldout.empty()) {
+            student_model = student::load_model(*config.student.model);
+            student_inputs = timed(features_seconds, [&] {
+                return student::build_student_inputs(database, config.range,
+                                                     student_selector_shape(config));
+            });
+        }
+        for (const auto *suffix : {"training", "heldout"}) {
+            auto log = *config.student.model;
+            log += std::format(".{}.csv", suffix);
+            if (config.export_results && std::filesystem::exists(log))
+                std::filesystem::copy_file(log,
+                                           config.export_dir / std::format("student_{}.csv", suffix),
+                                           std::filesystem::copy_options::overwrite_existing);
+        }
     }
 
     for (const double share : config.budget_shares) {
@@ -185,21 +208,55 @@ void run(const Config &config) {
             }
         }
 
-        if (student_model) {
+        if (student_model || !heldout.empty()) {
             double budget_seconds = 0, weight_seconds = 0, point_seconds = 0;
-            const auto budgets = timed(budget_seconds, [&] {
-                return student::predict_budgets(*student_inputs, *student_model, budget);
-            });
-            const auto weights = timed(weight_seconds, [&] {
-                return student::predict_selector_weights(*student_model, student_inputs->features,
-                                                         student_inputs->lengths, budgets);
-            });
-            const auto kept = timed(point_seconds, [&] {
-                return student::select_points(database, *student_inputs, budgets, weights);
-            });
+            std::vector<std::size_t> budgets;
+            std::vector<student::SelectorWeights> weights;
+            core::KeptPointsPerTrajectory kept;
+            if (heldout.empty()) {
+                budgets = timed(budget_seconds, [&] {
+                    return student::predict_budgets(*student_inputs, *student_model, budget);
+                });
+                weights = timed(weight_seconds, [&] {
+                    return student::predict_selector_weights(
+                        *student_model, student_inputs->features, student_inputs->lengths,
+                        budgets);
+                });
+                kept = timed(point_seconds, [&] {
+                    return student::select_points(database, *student_inputs, budgets, weights);
+                });
+            } else {
+                budgets.assign(database.size(), 0);
+                weights.assign(database.size(), {});
+                kept.assign(database.size(), {});
+                for (const auto &half : heldout) {
+                    double seconds = 0;
+                    const auto half_budgets = timed(seconds, [&] {
+                        return student::predict_budgets(
+                            half.inputs, half.model, allocation::total_budget(half.db, share));
+                    });
+                    budget_seconds += seconds;
+                    const auto half_weights = timed(seconds, [&] {
+                        return student::predict_selector_weights(
+                            half.model, half.inputs.features, half.inputs.lengths, half_budgets);
+                    });
+                    weight_seconds += seconds;
+                    auto half_kept = timed(seconds, [&] {
+                        return student::select_points(half.db, half.inputs, half_budgets,
+                                                      half_weights);
+                    });
+                    point_seconds += seconds;
+                    for (std::size_t j = 0; j < half.indices.size(); ++j) {
+                        budgets[half.indices[j]] = half_budgets[j];
+                        weights[half.indices[j]] = half_weights[j];
+                        kept[half.indices[j]] = std::move(half_kept[j]);
+                    }
+                }
+            }
             const auto name = std::format("{:g}pct", share * 100);
             if (config.export_results)
-                io::export_student_choices(config.export_dir, name, database, budgets, weights);
+                io::export_student_choices(config.export_dir, name, database, budgets, weights,
+                                           !heldout.empty());
             record("STUDENT_" + name, {{"features", features_seconds},
                                        {"budgets", budget_seconds},
                                        {"weights", weight_seconds},

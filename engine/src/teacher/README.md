@@ -655,6 +655,9 @@ trackers; `run` updates them in place, so it runs once.
     (`allocation` and `simplify` for baselines, `features`, `budgets`, `weights` and `points` for
     `STUDENT`). Teacher arms get each finished step's seconds since the run started, so they leave
     out building or loading the training workloads.
+  - With `export_results`, every dataset also gets `scores_<dataset>.parquet`: one row per test
+    score (`knn`, `range`, `where_at`, `join`, `join_grid`, `J4`) with its raw value, the
+    endpoints-only floor and the normalised value. `join_grid` and `J4` have only the normalised value.
 
 ## Tests
 

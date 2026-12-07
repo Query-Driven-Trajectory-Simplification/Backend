@@ -57,7 +57,30 @@ at every budget share and, with `export_results`, writes `student_trajectories_<
 (each trajectory's predicted budget and selector weights). `train_student.py` writes the loss per
 epoch of both stages to `<model>.training.csv`; the pipeline copies it to
 `student_training.csv` in the export directory. The pipeline's database includes the half the
-model was trained on, so these scores are not held out.
+model was trained on, so these scores are not held out. For held-out scores, train one model per
+half and evaluate each on the other half, appending to one CSV; save it as `<model>.heldout.csv`
+and the pipeline copies it to `student_heldout.csv`. `--export-dir` is optional: with it, eval also
+writes `student_heldout_<half>_<share>pct.parquet` (budget, teacher budget, weights) and
+`student_heldout_kept_<half>_<share>pct.parquet` (kept points) for the half it ran on:
+
+```
+student_tool export --split half1 --seed 42 --out-dir <dir>/half1
+student_tool eval --split half1 --seed 42 --model <model_half0> --teacher-dir <dir>/half1   --csv <model>.heldout.csv --export-dir <dir>/export
+```
+
+With `--export-dir`, eval also writes `student_curves_<half>.parquet` (each trajectory's Stage 1
+curve) and `student_prices_<half>.parquet` (the price per share). `student_tool curves` writes only
+these two, without the evaluation. With `--export-dir`, export also writes the teacher's trace for each share
+(`teacher_curves_<half>_<share>pct.parquet` and the rest, as the pipeline does).
+
+To score a held-out student in the pipeline, set `student.heldout_models` to the two models
+(trained on half 0, then half 1). Each half is then simplified by the model trained on the other,
+and both together are scored as `STUDENT_<share>pct`:
+
+```
+student_tool curves --split half0 --seed 42 --model <model_half1> --export-dir <dir>
+"student": { "heldout_models": ["<model_half0>", "<model_half1>"] }
+```
 
 ## Evaluation rows (`student_tool eval`)
 

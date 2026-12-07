@@ -843,7 +843,7 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                     ++accepted;
                     if (trace)
                         trace->moves.push_back({std::string(label), round, buyer, seller, -1, -1,
-                                                first_gain + second_gain});
+                                                seller_gain + buyer_gain});
                 } else {
                     PreparedTrajectory previous_prepared(db.trajectory(seller), previous_kept);
                     const auto previous_view = previous_prepared.view();
@@ -860,7 +860,7 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
             total_accepted += accepted;
             if (trace)
                 trace->steps.push_back(
-                    {std::string(label), round, value, false, pcount, accepted, since(*trace)});
+                    {std::string(label), round, value, false, pair_count, accepted, since(*trace)});
             std::cout << std::format(
                 "teacher: {} round {}: {} pairs, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",

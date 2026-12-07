@@ -13,6 +13,7 @@
 #include "backend/engine/evaluator/evaluator.hpp"
 #include "backend/engine/evaluator/join.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
+#include "backend/engine/io/workload_export.hpp"
 #include "backend/engine/pipeline/config.hpp"
 #include "backend/engine/pipeline/test_workloads.hpp"
 #include "backend/engine/query/join.hpp"
@@ -23,6 +24,7 @@
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/student.hpp"
+#include "backend/engine/student/water_filling.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
@@ -128,6 +130,7 @@ struct CliArgs {
     std::optional<std::filesystem::path> model_path;
     std::optional<std::filesystem::path> teacher_dir;
     std::optional<std::filesystem::path> csv_path;
+    std::optional<std::filesystem::path> export_dir;
 };
 
 CliArgs parse_args(int argc, char **argv) {
@@ -156,6 +159,8 @@ CliArgs parse_args(int argc, char **argv) {
             args.teacher_dir = next_value();
         else if (flag == "--csv")
             args.csv_path = next_value();
+        else if (flag == "--export-dir")
+            args.export_dir = next_value();
         else
             throw std::invalid_argument("unknown flag: " + flag);
     }
@@ -195,18 +200,8 @@ SplitData load_split(const pipeline::Config &config, const CliArgs &args, std::u
     if (args.split != "half0" && args.split != "half1")
         throw std::invalid_argument("unknown --split (expected half0, half1, full): " + args.split);
 
-    std::vector<std::size_t> perm(base_db.size());
-    std::iota(perm.begin(), perm.end(), 0);
-    std::mt19937_64 rng(seed * 1315423911ULL + (args.pseudo_split.value_or(0) * 2654435761ULL) +
-                        17);
-    // Portable Fisher-Yates shuffle (identical across libstdc++, libc++, and MSVC)
-    for (std::size_t i = perm.size(); i > 1; --i)
-        std::swap(perm[i - 1], perm[static_cast<std::size_t>(rng() % i)]);
-    const auto midpoint = static_cast<std::ptrdiff_t>(perm.size() / 2);
-    std::vector<std::size_t> indices =
-        (args.split == "half0") ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
-                                : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
-    std::ranges::sort(indices);
+    const auto indices = student::half_indices(base_db.size(), seed, args.pseudo_split.value_or(0),
+                                               args.split == "half1" ? 1 : 0);
     return {core::subset(base_db, indices), std::move(base_pool),
             cache_dir / std::format("half_{}", args.split == "half1" ? 1 : 0), std::move(label)};
 }
@@ -310,7 +305,13 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
     const std::vector<std::string> arms{"BUDGET_RDP", "BUDGET_LOOP_REFINE"};
     for (double share : missing) {
         auto t_share = std::chrono::steady_clock::now();
-        const auto results = teacher_model.run(allocation::total_budget(db, share), arms);
+        teacher::Trace trace;
+        const auto results = teacher_model.run(allocation::total_budget(db, share), arms,
+                                               args.export_dir ? &trace : nullptr);
+        if (args.export_dir)
+            io::export_teacher_trace(*args.export_dir,
+                                     std::format("{}_{:g}pct", split_data.label, share * 100), db,
+                                     trace);
         const auto rdp_kept = core::to_kept(results[0].simplification);
         const auto refine_kept = core::to_kept(results[1].simplification);
 
@@ -397,6 +398,30 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
         std::cerr << std::format("score-presets share {:g} done in {:.2f}s\n", share,
                                  core::seconds_since(t_start));
     }
+}
+
+void write_curves(const core::TrajectoryDb &db, const student::StudentInputs &input_ctx,
+                  const student::StudentModel &model, const pipeline::Config &config,
+                  const SplitData &split_data, const std::filesystem::path &dir) {
+    const auto curves = student::predict_marginal_curves(model, input_ctx.features);
+    std::vector<std::pair<double, double>> prices;
+    for (double share : config.budget_shares)
+        prices.emplace_back(share,
+                            student::water_level(curves, input_ctx.lengths,
+                                                 allocation::total_budget(db, share),
+                                                 model.log_anchors));
+    io::export_student_curves(dir, split_data.label, db, model.log_anchors, curves, prices);
+}
+
+// Stage 1's curves and prices on this database, for a model that was not trained on it
+void run_curves(const core::TrajectoryDb &db, const pipeline::Config &config,
+                const SplitData &split_data, const CliArgs &args) {
+    if (!args.model_path || !args.export_dir)
+        throw std::invalid_argument("curves requires --model and --export-dir");
+    const auto model = student::load_model(*args.model_path);
+    const auto input_ctx =
+        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
+    write_curves(db, input_ctx, model, config, split_data, *args.export_dir);
 }
 
 // Held-out J4 on this database. Budgets {equal, Stage 1, teacher} x points {RDP, selector with the
@@ -486,6 +511,9 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         return std::pair{std::move(kept), core::seconds_since(start) * 1000.0};
     };
 
+    if (model && args.export_dir)
+        write_curves(db, input_ctx, *model, config, split_data, *args.export_dir);
+
     std::size_t pool_points = 0;
     for (const auto &p : input_ctx.pools)
         pool_points += p.size();
@@ -557,6 +585,16 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                 const auto out = student::simplify_database(db, input_ctx, total_budget, *model);
                 report("STUDENT", share, total_budget, out.kept,
                        input_ctx.ms() + out.ml_ms + out.decode_ms);
+                if (args.export_dir) {
+                    const auto weights = student::predict_selector_weights(
+                        *model, input_ctx.features, input_ctx.lengths, budgets);
+                    const auto teacher_budgets =
+                        teacher_kept ? kept_sizes(*teacher_kept) : std::vector<std::size_t>{};
+                    io::export_student_heldout(
+                        *args.export_dir,
+                        std::format("{}_{:g}pct", split_data.label, share * 100), db, budgets,
+                        teacher_budgets, weights, out.kept);
+                }
             } else {
                 auto [kept, ms] = timed([&] {
                     const auto weights = student::predict_selector_weights(
@@ -597,7 +635,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
 
 int main(int argc, char **argv) try {
     if (argc < 2) {
-        std::cerr << "usage: student_tool <export|score-presets|eval> [options]\n";
+        std::cerr << "usage: student_tool <export|score-presets|eval|curves> [options]\n";
         return 1;
     }
     const auto args = parse_args(argc, argv);
@@ -618,6 +656,8 @@ int main(int argc, char **argv) try {
         run_score_presets(split_data.db, config, split_data, args, seed);
     else if (args.cmd == "eval")
         run_eval(split_data.db, split_data.pool, config, split_data, args, seed);
+    else if (args.cmd == "curves")
+        run_curves(split_data.db, config, split_data, args);
     else {
         std::cerr << "unknown command: " << args.cmd << "\n";
         return 1;

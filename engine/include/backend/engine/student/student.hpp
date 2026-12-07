@@ -9,10 +9,15 @@
 #include "backend/engine/student/student_model.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
 namespace student {
+
+// The seeded halving the student is trained and evaluated on: the sorted indices of half 0 or 1
+std::vector<std::size_t> half_indices(std::size_t size, std::uint64_t seed,
+                                      std::uint64_t pseudo_split, int half);
 
 // Everything the student reads about a database, computed once: no queries, no Fréchet
 struct StudentInputs {
