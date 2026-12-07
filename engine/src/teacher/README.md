@@ -1,7 +1,7 @@
 # The teacher
 
 The teacher is a slow, query-aware simplifier. It searches how many points each trajectory gets
-and which candidate keeps them: RDP, SED, UNIFORM or one of three greedy variants. Its output is
+and which candidate keeps them: RDP, SED, UNIFORM or one of two greedy variants. Its output is
 meant to be a target that a learned model can later imitate.
 
 It sees **only the database** (the 85% split) and workloads built from it with their own seeds. It
@@ -35,7 +35,7 @@ pipeline::run                                    (pipeline.cpp)
  │    └─ Objective(db, workloads)                 objective.cpp: inverts workloads, computes floors
  └─ per budget share:
       Teacher::run(budget, arms)
-       ├─ make_candidates                         RDP at equal budgets: the curves' partners
+       ├─ make_selected                           RDP at equal budgets: the curves' partners
        ├─ build_curves → allocate                 value curves, concave-envelope allocation
        │   ├─ BUDGET_RDP                          allocated budgets, RDP's points
        │   └─ BUDGET_CHOICE                       allocated budgets, best candidate each
@@ -48,11 +48,13 @@ Files:
 
 | File | Contents |
 |---|---|
-| `workloads.hpp/.cpp` | The teacher's training workloads, and the cache that saves the slow part |
-| `objective.hpp/.cpp` | J_T, the score the teacher maximises, `DeviationProfile`, and range, join and kNN trackers |
+| `workloads.hpp/.cpp` | The teacher's training workloads, ranked neighbours, and on-disk caches |
+| `objective.hpp/.cpp` | `Objective`, J_T, `DeviationProfile`, and screening/certificate helpers |
+| `states.cpp`, `objective_internal.hpp` | Incremental `RangeState`, `JoinState`, and `KnnState` trackers and shared helpers |
 | `curves.hpp/.cpp` | Value curves and the budget allocator |
 | `greedy.hpp/.cpp` | Query-aware greedy selectors (`GREEDY`, `GREEDY_JOINT`) and free-knot refine/trade proposals |
-| `teacher.hpp/.cpp` | The `Teacher` class and the selection steps |
+| `trade_matching.hpp` | Profitable buyer/seller matching helper for 1-point budget trades |
+| `teacher.hpp/.cpp` | The `Teacher` class, `CandidateMaker`, `Search`, and `Refiner` |
 
 ## Words used throughout
 
@@ -88,7 +90,7 @@ Files:
   are averaged equally. A term without true pairs is left out, as J4 skips NaN entries.
 - **Join pairs:** the teacher uses every pair at each of its thresholds, because whoever
   compresses the database knows all of it. Whether the join gain generalises to thresholds the
-  teacher never saw is tested in `teacher_eval` at 125, 175 and 250 m, between the trained ones.
+  teacher never saw is tested in `teacher_eval` at 75, 125 and 175 m, between the trained ones.
 - **Arm:** one named output of the teacher, e.g. `BUDGET_LOOP_REFINE`.
 
 ---
@@ -204,13 +206,13 @@ on disk.
 
 | Struct | Fields | Meaning |
 |---|---|---|
-| `WorkloadConfig` | `k`, `join_eps_m`, `extra_join_eps_m`, `frechet`, `range`, `where_at` | Settings, taken from the pipeline config (`knn.k`, `join.eps_m`, `teacher.extra_join_eps_m` or else `join.score_eps_m`, `frechet`, `range` with the teacher's own query count, `where_at`) |
+| `WorkloadConfig` | `k`, `join_eps_m`, `extra_join_eps_m`, `range`, `where_at` | Settings, taken from the pipeline config (`knn.k`, `join.eps_m`, `teacher.extra_join_eps_m` or else `join.score_eps_m`, `range` with the teacher's own query count, `where_at`) |
 | `KnnEntry` | `valid`, `top`, `cutoff` | Database trajectory e as a kNN query: its k nearest other trajectories, and `cutoff`, the Fréchet distance to the (k+1)th. `valid = false` if it has fewer than k+1 neighbours. |
 | `JoinPair` | `i < j` | A pair of database trajectories |
-| `ExtraJoin` | `eps_m`, `positives`, `negatives` | The self-join pairs at one extra threshold, all of them used |
-| `TeacherWorkloads` | `knn`, `positives`, `negatives`, `extra_joins`, `range`, `where_at`, plus the settings | Everything the objective needs |
+| `ExtraJoin` | `eps_m`, `positives`, `negatives` | The join pairs at one extra threshold, all of them used |
+| `TeacherWorkloads` | `knn`, `ranked`, `positives`, `negatives`, `extra_joins`, `range`, `where_at`, plus the settings | Everything the objective needs (`ranked` populated by `add_ranked_neighbours`, cached in `teacher_ranked_seed<seed>_d<depth>.bin`) |
 
-**Positives** are true self-join pairs: the originals are within `join_eps_m` (Fréchet).
+**Positives** are true join pairs: the originals are within `join_eps_m` (continuous Fréchet).
 **Negatives** are candidate pairs whose endpoints are within `join_eps_m`, but whose originals are
 not. They matter because the join metric is F1: simplification can make negatives falsely match.
 
@@ -219,9 +221,9 @@ not. They matter because the join metric is F1: simplification can make negative
 - **Input:** the database, the settings, the seed, and the directory to look in for a cache.
 - **Computation:**
   1. Fingerprints the database (`fingerprint`) and looks for `cache_dir/teacher_cache_seed<seed>.bin`.
-  2. Calls `load`. If the file matches the current workload version, fingerprint, seed, `k`,
-     `join_eps_m` and `frechet`, it uses the cached kNN entries and pairs. Older cache versions
-     are rebuilt once because their metadata-only fingerprints cannot verify the point contents.
+  2. Calls `load`. If the file matches the current workload version (V6, continuous Fréchet),
+     fingerprint, seed, `k`, and `join_eps_m`, it uses the cached kNN entries and pairs. Older cache
+     versions are rebuilt once because their metadata-only fingerprints cannot verify the point contents.
   3. Otherwise, it builds everything with `build_knn` and `collect_pairs`, then `save`s it.
   4. Always regenerates the range boxes and where-at probes. They are fast, and use their own seeds
      (`seed + 7001` and `seed + 7002`). Range draws its acceptance stream from its seed + 1, the
@@ -297,8 +299,8 @@ Six terms, each normalised `(metric − floor) / (1 − floor)`, then averaged w
 | Range | average `2 * found / (reference size + found)` over boxes with nonempty references | range macro F1 |
 | Where-at | average-hit ramp over i's probes: `clamp((max − err) / (max − min), 0, 1)` | where-at average-hit |
 | Join | held-out macro F1 per threshold (original query, compressed partner, both directions), each normalised by its floor, then averaged | J4's join grid mean, computed the same way |
-| Shape | ramp 25–500 m on `simplification_bound(original i, simplified i)`, averaged over trajectories | none: a prior for queries the workloads lack |
-| Margin | for each query e ranking i among its k + 5 nearest (`workloads.ranked`): 1 if i's deviation bound is within its gap to e's k-th place, else ½(1 + gap / deviation); averaged over memberships | held-out kNN: whether i's rank side survives any query moving it by its deviation |
+| Shape | average of the ramp (`min_shape_m`–`max_shape_m`, 25–200 m on GeoLife) on `DeviationProfile::max_m` and its arc-length-weighted ramp `arc_shape`, averaged over trajectories | none: a prior for queries the workloads lack |
+| Margin | combines kNN margins (average of `survive(max_m)` and `survive(rms_m)` over `workloads.ranked`) with join boundary margins (`survive(max_m)` over ranked neighbours within `2·eps`), where `survive(dev, gap)` is 1 for `dev ≤ gap`, else ½(1 + gap / dev) | held-out kNN and join: whether i's rank/threshold side survives deviation |
 
 `simplification_bound` is an upper bound on the continuous Fréchet distance between a trajectory
 and its simplification (`certificate_test.cpp`), so for any query Q, |d(Q, simplified i) − d(Q, i)|
@@ -346,12 +348,12 @@ trajectory can't have a point in a box the original had none in.
   2. **Inverts range.** `m_range[i]` contains every box i is in. Its default weight is the
      marginal macro F1 of recovering i when all other reference trajectories are found. Greedy
      candidate construction uses these weights; curve scoring recomputes them against fixed partners.
-  3. **Groups where-at probes** per trajectory in `m_probes[i]`, with
+  3. **Groups where-at probes** per trajectory in `m_sorted_probes[i]` (sorted by timestamp), with
      `m_where_at_weight = 1 / trajectories with probes` (averaged per trajectory, like the
      evaluator).
-  4. **Builds the join links.** Positives first, then negatives, stored in
-     `m_pair_i`/`m_pair_j`. Each pair is linked from both sides in `m_links`. `m_truth[t]` counts
-     t's positives.
+  4. **Builds the join links.** Positives first, then negatives. Each pair is linked from both sides
+     in `m_links` and bracketed in `m_pair_lower`/`m_pair_upper`. `m_truth[slot]` counts positives per
+     query slot.
   5. **Floors:** each join term's macro F1 with endpoints only gives `m_join_floor`, and
      `m_join_weight[k] = 1 / (terms with true pairs · (1 − floor_k))`, so the join metric is already
      normalised and 0 at the floor. Then `metrics(endpoints)` gives each metric's floor. If a floor
@@ -369,11 +371,11 @@ trajectory can't have a point in a box the original had none in.
   per-trajectory kNN check is done in `independent_value`, the ranking term in `metrics`.
 - **Input:** trajectory index and a prepared candidate view.
 - **Computation:**
-  - **Where-at:** for each probe, interpolate the simplified position at the probe's time
-    (`core::position_at`), take the distance to the true position, apply the ramp, and average over
-    i's probes times `m_where_at_weight`.
-  - **Shape and margin**, when weighted: `simplification_bound` once, then the shape ramp and each
-    of i's margins against it.
+  - **Where-at:** linearly scans `m_sorted_probes[i]` alongside the candidate's timestamps,
+    interpolating each probe position inline, applying the tolerance ramp, and averaging over i's
+    probes times `m_where_at_weight`.
+  - **Shape and margin**, when weighted: computes (or reuses) `deviation_profile` once, then fills
+    both terms via `fill_shape_margin`.
 - **Output:** `Terms`, with i's raw separable contributions (range and join slots 0).
 
 ### `separable(i, kept)` — public
@@ -549,7 +551,7 @@ simplified.
   2. `equal_budgets` = equal budgets per trajectory (the engine's size^α allocator with α = 0).
      Curves are capped at about four times the mean interior budget, at least six interior
      points, never below the equal budget and never above trajectory length.
-  3. RDP at those budgets (`make_candidates`): the fixed partners for the value curves.
+  3. RDP at those budgets (`make_selected`): the fixed partners for the value curves.
   4. `build_curves`, RDP only unless a later arm needs the best candidate.
   5. **`BUDGET_RDP`:** `allocate` on the RDP curves.
   6. **`BUDGET_CHOICE`:** `allocate` on the best curves; each trajectory takes its curve's method.
@@ -560,15 +562,13 @@ simplified.
 - **Output:** one `Arm` per requested name, in the requested order. Each keeps exactly
   `total_budget` points, because every candidate keeps exactly its trajectory's budget.
 
-### `make_candidates(objective, budgets, caps, makers, selected)` — internal
+### `make_selected` and `make_candidates` — internal
 
 - **Why:** each candidate is simplified once, then reused by every step.
-- **Input:** objective, per-trajectory budgets and caps, the shared makers, and optionally
-  selected method indices.
-- **Computation:** in parallel, each trajectory's `CandidateMaker` builds all five recipes, or only
-  the selected one. A maker is created on first use and kept for the whole `run`, so its RDP, SED,
-  greedy, and joint-greedy sequences are built once and reused across curves, candidates, and refine.
-- **Output:** `Candidates`.
+- **Signatures:** `make_selected(objective, budgets, caps, makers, selected)` builds only the chosen
+  method per trajectory; `make_candidates(objective, budgets, caps, makers)` builds all five recipes.
+- **Computation:** in parallel, each trajectory's `CandidateMaker` builds and caches its RDP, SED,
+  greedy, and joint-greedy sequences on first use, reusing them across curves, candidates, and refine.
 
 ### `assemble(candidates, method)` — internal
 
@@ -576,14 +576,14 @@ simplified.
 - **Computation:** for each trajectory, picks the kept set of its chosen method.
 - **Output:** a whole simplified database (`KeptPointsPerTrajectory`).
 
-### `build_curves(db, objective, partners, caps, rdp_only)` — internal
+### `build_curves(db, objective, partners, caps, makers, rdp_only)` — internal
 
 - **Why:** the value curves: for each trajectory and each budget, the best method and its value.
-- **Input:** the partner reference state (RDP at equal budgets), curve caps, and whether only RDP
-  is needed.
-- **Computation:** in parallel per trajectory, build the RDP addition sequence and reversed SED
-  removal sequence once, then use sorted prefixes for each budget. Candidate coordinate buffers
-  are reused between budgets. For b = 2 … max:
+- **Input:** the partner reference state (RDP at equal budgets), curve caps, shared `makers`, and
+  whether only RDP is needed.
+- **Computation:** in parallel per trajectory, `CandidateMaker` lazily builds each recipe's sequence
+  once and takes sorted prefixes per budget. Candidate coordinate buffers are reused between budgets.
+  For b = 2 … max:
   - simplify with every candidate (at b = 2 all keep the endpoints, so only one is scored);
   - score each with `independent_value` against the fixed partner reference;
   - record the best value and method.
@@ -602,7 +602,7 @@ simplified.
 The loop described above. The constructor prepares every distinct candidate and builds the
 trackers; `run` updates them in place, so it runs once.
 
-### `refine_points(db, objective, caps, makers, kept, value, reused)` — internal
+### `refine_points(db, objective, caps, makers, kept, start_value, reused)` — internal
 
 - **Why:** recipe selection fixes knots to one of five templates and budgets to the initial curve
   allocation; `refine_points` frees individual knots and rebalances per-trajectory budgets directly
@@ -633,41 +633,22 @@ trackers; `run` updates them in place, so it runs once.
 - **`pipeline.cpp`, in `run`:**
   - If `teacher.enabled`, it builds the workloads from the `database` split, with settings taken
     from the engine config. Then it constructs `teacher_model`.
-  - Per budget share, after the regular algorithms, `teacher_model->run` produces the arms. Each
-    goes through the same `evaluate` lambda: materialise, score on the held-out workloads, print,
-    and export as `<ARM>_<share>pct`.
+  - Per budget share, after the regular algorithms, `teacher->run` produces the arms. Each goes
+    through `pipeline::Scorer::score` (`scorer.cpp`): materialise, score on the held-out workloads,
+    print, and export as `<ARM>_<share>pct`.
 
 ## Tests
 
-`engine/tests/teacher/teacher_test.cpp` uses a small synthetic database:
+`engine/tests/teacher/teacher_test.cpp` uses small synthetic databases (cache round-trips, exact
+range/join/kNN tracker agreement with full recomputation, screening certificates, `DeviationProfile`
+and join/kNN margin terms, greedy and joint-greedy invariants, single-recipe budgets for all five
+recipes, and arm budget/monotonicity checks: `BUDGET_LOOP` ≥ `BUDGET_CHOICE` and
+`BUDGET_LOOP_REFINE` ≥ `BUDGET_LOOP`).
 
-- `CacheIsWrittenThenReadBack`: a cache round trip gives identical workloads.
-- `CacheForOtherSettingsIsRebuilt`: a cache built with a different `k` isn't reused.
-- `ObjectiveIsZeroAtTheFloorAndTracksJoinExactly`: J_T = 0 at endpoints only. After random
-  switches, the tracked range and join F1 equal full recomputations, and their gains plus separable predict the
-  real change in J_T.
-- `SeveralJoinTermsAreTrackedExactly`: the same exactness with two extra thresholds.
-- `ContinuousKnnNearTiesMatchFullScoringThroughSwitches`: the former 23/24 versus 1 regression,
-  checked through switches and bounded proposals.
-- `RankingKnnIsTrackedExactly`: when every query watches every trajectory, `KnnState`'s tracked
-  recall equals a full recompute after random switches, and the kNN, range, join and separable changes
-  together predict the real change in J_T.
-- `RankingKnnArmsKeepTheBudget`: the arms keep exactly the budget with the ranking kNN term.
-- `SingleRecipesKeepTheBudget`: the six single-recipe baselines each keep exactly the budget.
-- `ArmsKeepTheBudgetAndBestResponseOnlyImproves`: every arm keeps exactly the budget, endpoints
-  kept, indices sorted; `BUDGET_LOOP`'s J_T ≥ `BUDGET_CHOICE`'s and the trades' ≥ the loop's.
-- `JoinTermsAreNormalisedApartAndAveragedLikeJ4`: the join metric equals the mean over thresholds
-  of each threshold's macro F1, normalised by its own endpoints-only floor.
-- `ShapeTermRampsTheDeviationBound`, `TwoSidedMarginScoresOutsidersToo`: shape and margin are 1
-  with every point, 0 at the floor, separable, and the margin term needs ranked neighbours.
-- `CoarseScreenAgreesWithTheFullTest`: on dense trajectories, `original_within` gives the full
-  Fréchet test's answer at, near and far from the exact distance.
-- `PreparedIndependentScoresMatchFullScoringAndSurvivePruning`: independent scores equal direct
-  scoring, with and without ranked-neighbour brackets for the kNN checks.
-- `BoundedKnnProposalsMatchFullDistances`: `propose_bounded`, with and without a reach, equals
-  the proposal from exact distances.
+`engine/tests/teacher/curves_test.cpp` tests concave-envelope allocation invariants and exact budget
+preservation.
 
 `engine/tests/teacher/certificate_test.cpp` checks `simplification_bound` never falls below the
 continuous Fréchet distance, alone and added to a discrete pair distance.
 
-`engine/tests/pipeline/config_test.cpp` has the three teacher config tests.
+`engine/tests/pipeline/config_test.cpp` covers teacher config parsing and validation.

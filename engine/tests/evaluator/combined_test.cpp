@@ -10,8 +10,8 @@ namespace {
 
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 
-evaluator::Scoretable all_scores(double value) {
-    evaluator::Scoretable scores{};
+evaluator::ScoreTable all_scores(double value) {
+    evaluator::ScoreTable scores{};
     scores.knn.recall_at_k = value;
     scores.range_recall = value;
     scores.range_f1 = value;

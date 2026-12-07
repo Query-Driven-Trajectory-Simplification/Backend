@@ -48,7 +48,7 @@ enum class ErrorMeasure {
     Sed, // distance to the line's position at the point's time
 };
 
-// Largest error with 2 and with 8 points kept, by top-down RDP splitting
+// Largest error with 2 and with 8 points kept, by top-down splitting under measure (RDP or SED)
 std::pair<double, double> probe_error_at_2_and_8(const core::TrajectoryView &traj,
                                                  ErrorMeasure measure) {
     const std::size_t num_pts = traj.size();

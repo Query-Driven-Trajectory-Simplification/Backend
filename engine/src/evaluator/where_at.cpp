@@ -11,17 +11,17 @@ namespace evaluator {
 
 namespace {
 
-struct TripScore {
+struct TrajectoryScore {
     double hits_within_radius = 0;
     double average_hit_sum = 0;
     std::size_t query_count = 0;
 };
 
-double query_error(const core::TrajectoryDb &compressed, const query::WhereAtQuery &probe) {
-    if (probe.trajectory_index >= compressed.size())
+double query_error(const core::TrajectoryDb &simplified, const query::WhereAtQuery &probe) {
+    if (probe.trajectory_index >= simplified.size())
         throw std::invalid_argument("where-at: missing trajectory");
 
-    const auto trajectory = compressed.trajectory(probe.trajectory_index);
+    const auto trajectory = simplified.trajectory(probe.trajectory_index);
     if (trajectory.trajectory_id != probe.trajectory_id || trajectory.size() == 0)
         throw std::invalid_argument("where-at: mismatched or empty trajectory");
 
@@ -37,40 +37,40 @@ double query_error(const core::TrajectoryDb &compressed, const query::WhereAtQue
     return error;
 }
 
-void add_error(TripScore &trip, double error, const WhereAtScoringConfig &config) {
+void add_error(TrajectoryScore &score, double error, const WhereAtScoringConfig &config) {
     if (error <= config.hit_radius_m)
-        trip.hits_within_radius += 1;
+        score.hits_within_radius += 1;
     const double tolerance_range = config.max_tolerance_m - config.min_tolerance_m;
-    trip.average_hit_sum +=
+    score.average_hit_sum +=
         std::clamp((config.max_tolerance_m - error) / tolerance_range, 0.0, 1.0);
-    trip.query_count += 1;
+    score.query_count += 1;
 }
 
-WhereAtScores average_trip_scores(std::span<const TripScore> trips) {
+WhereAtScores average_trajectory_scores(std::span<const TrajectoryScore> scores) {
     double within_radius_sum = 0;
     double average_hit_sum = 0;
     std::size_t evaluated_trajectories = 0;
 
-    for (const auto &trip : trips) {
-        if (trip.query_count == 0)
+    for (const auto &score : scores) {
+        if (score.query_count == 0)
             continue;
 
-        const double query_count = static_cast<double>(trip.query_count);
-        within_radius_sum += trip.hits_within_radius / query_count;
-        average_hit_sum += trip.average_hit_sum / query_count;
+        const double query_count = static_cast<double>(score.query_count);
+        within_radius_sum += score.hits_within_radius / query_count;
+        average_hit_sum += score.average_hit_sum / query_count;
         evaluated_trajectories += 1;
     }
 
     if (evaluated_trajectories == 0)
         return {};
 
-    const double trip_count = static_cast<double>(evaluated_trajectories);
-    return {within_radius_sum / trip_count, average_hit_sum / trip_count};
+    const double trajectory_count = static_cast<double>(evaluated_trajectories);
+    return {within_radius_sum / trajectory_count, average_hit_sum / trajectory_count};
 }
 
 } // namespace
 
-WhereAtScores evaluate_where_at(const core::TrajectoryDb &compressed,
+WhereAtScores evaluate_where_at(const core::TrajectoryDb &simplified,
                                 std::span<const query::WhereAtQuery> queries,
                                 const WhereAtScoringConfig &config) {
     if (!std::isfinite(config.hit_radius_m) || config.hit_radius_m < 0 ||
@@ -81,13 +81,13 @@ WhereAtScores evaluate_where_at(const core::TrajectoryDb &compressed,
     if (queries.empty())
         return {};
 
-    std::vector<std::size_t> offsets(compressed.size() + 1, 0);
+    std::vector<std::size_t> offsets(simplified.size() + 1, 0);
     for (const auto &probe : queries) {
-        if (probe.trajectory_index >= compressed.size())
+        if (probe.trajectory_index >= simplified.size())
             throw std::invalid_argument("where-at: missing trajectory");
         ++offsets[probe.trajectory_index + 1];
     }
-    for (std::size_t i = 0; i < compressed.size(); ++i)
+    for (std::size_t i = 0; i < simplified.size(); ++i)
         offsets[i + 1] += offsets[i];
 
     std::vector<std::size_t> probe_indices(queries.size());
@@ -95,14 +95,14 @@ WhereAtScores evaluate_where_at(const core::TrajectoryDb &compressed,
     for (std::size_t q = 0; q < queries.size(); ++q)
         probe_indices[write_pos[queries[q].trajectory_index]++] = q;
 
-    std::vector<TripScore> trips(compressed.size());
-    core::parallel_for(compressed.size(), [&](std::size_t i) {
+    std::vector<TrajectoryScore> scores(simplified.size());
+    core::parallel_for(simplified.size(), [&](std::size_t i) {
         for (std::size_t pos = offsets[i]; pos < offsets[i + 1]; ++pos) {
-            const double error = query_error(compressed, queries[probe_indices[pos]]);
-            add_error(trips[i], error, config);
+            const double error = query_error(simplified, queries[probe_indices[pos]]);
+            add_error(scores[i], error, config);
         }
     });
-    return average_trip_scores(trips);
+    return average_trajectory_scores(scores);
 }
 
 } // namespace evaluator

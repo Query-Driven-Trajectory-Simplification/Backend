@@ -1,6 +1,6 @@
 #include "backend/engine/teacher/teacher.hpp"
 
-#include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/selection/rdp.hpp"
@@ -73,11 +73,11 @@ class CandidateMaker {
             return selection::simplify_trajectory(m_original, AlgorithmType::UNIFORM, budget);
         switch (candidate) {
         case kRdp:
-            return simplify(AlgorithmType::RDP, budget);
+            return prefix(sequence_of(AlgorithmType::RDP), budget);
         case kSed:
-            return simplify(AlgorithmType::SED, budget);
+            return prefix(sequence_of(AlgorithmType::SED), budget);
         case kUniform:
-            return simplify(AlgorithmType::UNIFORM, budget);
+            return selection::simplify_trajectory(m_original, AlgorithmType::UNIFORM, budget);
         case kGreedy:
             return prefix(greedy_sequence(), budget);
         case kGreedyJoint:
@@ -101,11 +101,6 @@ class CandidateMaker {
                                                 : selection::sed::sequence(m_original, m_cap);
         return *cached;
     }
-    std::vector<std::size_t> simplify(AlgorithmType type, std::size_t b) {
-        if (type == AlgorithmType::UNIFORM)
-            return selection::simplify_trajectory(m_original, type, b);
-        return prefix(sequence_of(type), b);
-    }
     static std::vector<std::size_t> prefix(const std::vector<std::size_t> &sequence,
                                            std::size_t b) {
         std::vector<std::size_t> kept(sequence.begin(),
@@ -125,9 +120,7 @@ class CandidateMaker {
         if (!m_greedy)
             m_greedy.emplace(m_objective, m_index);
         if (!m_joint)
-            m_joint =
-                m_greedy->joint_sequence(m_cap, m_objective, m_index, m_objective.segments(m_index),
-                                         sequence_of(AlgorithmType::RDP));
+            m_joint = m_greedy->joint_sequence(m_cap, sequence_of(AlgorithmType::RDP));
         return *m_joint;
     }
 
@@ -150,22 +143,29 @@ CandidateMaker &maker_for(Makers &makers, const Objective &objective, std::size_
     return *makers[i];
 }
 
-// All candidates at each trajectory's budget, or only the selected one
+// Only the selected candidate per trajectory
+KeptPointsPerTrajectory make_selected(const Objective &objective,
+                                      const std::vector<std::size_t> &budgets,
+                                      const std::vector<std::size_t> &caps, Makers &makers,
+                                      const Methods &selected) {
+    KeptPointsPerTrajectory kept(budgets.size());
+    core::parallel_for(budgets.size(), [&](std::size_t i) {
+        auto &maker = maker_for(makers, objective, i, caps[i]);
+        kept[i] = maker.make(selected[i], budgets[i]);
+    });
+    return kept;
+}
+
+// All candidates at each trajectory's budget
 Candidates make_candidates(const Objective &objective, const std::vector<std::size_t> &budgets,
-                           const std::vector<std::size_t> &caps, Makers &makers,
-                           const Methods *selected = nullptr) {
+                           const std::vector<std::size_t> &caps, Makers &makers) {
     Candidates candidates;
     for (auto &kept : candidates)
         kept.resize(budgets.size());
     core::parallel_for(budgets.size(), [&](std::size_t i) {
         auto &maker = maker_for(makers, objective, i, caps[i]);
-        if (selected) {
-            const auto c = (*selected)[i];
+        for (std::size_t c = 0; c < kCandidates.size(); ++c)
             candidates[c][i] = maker.make(c, budgets[i]);
-        } else {
-            for (std::size_t c = 0; c < kCandidates.size(); ++c)
-                candidates[c][i] = maker.make(c, budgets[i]);
-        }
     });
     return candidates;
 }
@@ -304,9 +304,9 @@ class Search {
                 }
             }
         });
-        m_state.resize(db.size());
+        std::vector<core::TrajectoryView> state(db.size());
         for (std::size_t i = 0; i < db.size(); ++i)
-            m_state[i] = m_views[method[i]][i];
+            state[i] = m_views[method[i]][i];
         const double prepare_s = core::seconds_since(start);
         start = std::chrono::steady_clock::now();
         // Lists from the start, then every query also watches any candidate within the distance of
@@ -318,7 +318,7 @@ class Search {
             for (std::size_t c = 0; c < kCandidates.size(); ++c)
                 if (m_representative[i][c] == c)
                     versions[i].push_back(m_views[c][i]);
-        m_knn->watch(versions, m_state);
+        m_knn->watch(versions, state);
         const double knn_s = core::seconds_since(start);
         start = std::chrono::steady_clock::now();
         const auto active = [&](std::size_t i) {
@@ -330,8 +330,8 @@ class Search {
             if (active(i))
                 m_order.push_back(i);
         std::cout << std::format("teacher:   loop setup: prepare {:.1f} s\n", prepare_s);
-        m_join.emplace(objective, m_state);
-        m_range.emplace(objective, m_state);
+        m_join.emplace(objective, state);
+        m_range.emplace(objective, state);
         // Every candidate's deviation, separable value, box coverage and join outcomes; none
         // depend on the others. kNN is scored on the fly with propose_bounded and distances are
         // computed only for trajectories that switch
@@ -412,7 +412,6 @@ class Search {
                     continue;
                 method[i] = best;
                 ++switches;
-                m_state[i] = m_views[best][i];
                 join.apply(best_proposal);
                 range.apply(best_range);
                 knn.apply(i, knn.distances(i, m_views[best][i], true));
@@ -436,7 +435,6 @@ class Search {
     std::vector<std::array<std::size_t, kCandidates.size()>> m_representative;
     std::vector<std::array<std::vector<char>, kCandidates.size()>> m_coverage, m_outcomes;
     std::optional<KnnState> m_knn;
-    std::vector<core::TrajectoryView> m_state;
     std::optional<JoinState> m_join;
     std::optional<RangeState> m_range;
 };
@@ -471,75 +469,171 @@ struct Refined {
     KeptPointsPerTrajectory kept;
     double value;
     std::optional<Objective::Terms> metrics;
-    bool reverted = false;
 };
 
 // Alternating free-knot refinement (knot shifts at fixed per-trajectory budgets) and 1-point
 // cross-trajectory budget trading against live tracked exact J_T
-Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
-                      const std::vector<std::size_t> &caps, Makers &makers,
-                      KeptPointsPerTrajectory kept, double start_value,
-                      Search::Trackers *reused = nullptr) {
-    const std::size_t n = db.size();
-    std::vector<PreparedTrajectory> owned;
-    owned.reserve(n);
-    for (std::size_t i = 0; i < n; ++i)
-        owned.emplace_back(db.trajectory(i), kept[i]);
-    std::vector<core::TrajectoryView> state(n);
-    for (std::size_t i = 0; i < n; ++i)
-        state[i] = owned[i].view();
-    std::optional<JoinState> owned_join;
-    std::optional<RangeState> owned_range;
-    std::optional<KnnState> owned_knn;
-    if (!reused) {
-        owned_join.emplace(objective, state);
-        owned_range.emplace(objective, state);
-        owned_knn.emplace(objective, kept, kKnnWatchFactor * objective.workloads().k);
+class Refiner {
+  public:
+    Refiner(const core::TrajectoryDb &db, const Objective &objective,
+            const std::vector<std::size_t> &caps, Makers &makers, KeptPointsPerTrajectory kept,
+            double start_value, Search::Trackers *reused)
+        : m_db(db), m_objective(objective), m_caps(caps), m_makers(makers), m_kept(std::move(kept)),
+          m_state(db.size()), m_join(init_join(reused)), m_range(init_range(reused)),
+          m_knn(init_knn(reused)), m_separable(db.size()), m_state_error(db.size()),
+          m_value(start_value) {
+        core::parallel_for(m_db.size(), [&](std::size_t i) {
+            const auto prof = m_objective.deviation_profile(i, m_state[i]);
+            m_state_error[i] = prof.max_m;
+            m_separable[i] = m_objective.separable(i, m_state[i], prof);
+        });
     }
-    JoinState &join = reused ? reused->join : *owned_join;
-    RangeState &range = reused ? reused->range : *owned_range;
-    KnnState &knn = reused ? reused->knn : *owned_knn;
-    std::vector<double> separable(n), state_error(n);
-    core::parallel_for(n, [&](std::size_t i) {
-        const auto prof = objective.deviation_profile(i, state[i]);
-        state_error[i] = prof.max_m;
-        separable[i] = objective.separable(i, state[i], prof);
-    });
 
+    Refined run() {
+        const auto start_kept = m_kept;
+        const double start_value = m_value;
+        std::cout << std::format("teacher: refining from J_T {:.6f}\n", m_value);
+
+        // Alternating (refine -> point-trade) cycles + final knot polish under one convergence rule
+        for (std::size_t cycle = 1; cycle <= kMaxRefineCycles; ++cycle) {
+            run_refine_rounds(kMaxRefineRounds, kMinRoundGain, std::format("refine{}", cycle));
+            if (cycle == kMaxRefineCycles ||
+                run_point_trade_rounds(kMaxRefineRounds, kMinRoundGain,
+                                       std::format("point-trade{}", cycle)) == 0)
+                break;
+        }
+        const auto terms = m_objective.metrics(m_kept);
+        const double exact = m_objective.total(terms);
+        std::cout << std::format(
+            "teacher: refine J_T tracked {:.6f}, exact {:.6f}; tracked/exact kNN {:.6f}/{:.6f}, "
+            "range {:.6f}/{:.6f}, join {:.6f}/{:.6f}\n",
+            m_value, exact, m_knn.metric(), terms[Objective::Knn], m_range.metric(),
+            terms[Objective::Range], m_join.metric(), terms[Objective::Join]);
+        if (exact < start_value)
+            return {start_kept, start_value, {}};
+        return {std::move(m_kept), exact, terms};
+    }
+
+  private:
     struct Offer {
-        double gain = kMinImprovement;
+        double gain = -std::numeric_limits<double>::infinity();
         std::vector<std::size_t> kept;
     };
-    const auto start_kept = kept;
-    double value = start_value;
-    std::cout << std::format("teacher: refining from J_T {:.6f}\n", value);
-    auto run_refine_rounds = [&](std::size_t max_rounds, double min_round_gain,
-                                 std::string_view label) {
+
+    struct PreparedMove {
+        PreparedTrajectory prepared;
+        double deviation_m = 0.0;
+        double separable = 0.0;
+        std::vector<char> join_outcomes;
+        std::vector<char> range_coverage;
+        std::vector<double> knn_distances;
+    };
+
+    // Builds m_owned/m_state before the optional tracker members are initialized
+    JoinState &init_join(Search::Trackers *reused) {
+        m_owned.reserve(m_db.size());
+        for (std::size_t i = 0; i < m_db.size(); ++i) {
+            m_owned.emplace_back(m_db.trajectory(i), m_kept[i]);
+            m_state[i] = m_owned[i].view();
+        }
+        if (reused)
+            return reused->join;
+        return m_owned_join.emplace(m_objective, m_state);
+    }
+
+    RangeState &init_range(Search::Trackers *reused) {
+        return reused ? reused->range : m_owned_range.emplace(m_objective, m_state);
+    }
+
+    KnnState &init_knn(Search::Trackers *reused) {
+        return reused ? reused->knn
+                      : m_owned_knn.emplace(m_objective, m_kept,
+                                            kKnnWatchFactor * m_objective.workloads().k);
+    }
+
+    Offer score_best(std::size_t i, const std::vector<std::vector<std::size_t>> &candidates,
+                     double initial_gain) const {
+        Offer best{initial_gain, {}};
+        for (const auto &candidate : candidates) {
+            const PreparedTrajectory prepared(m_db.trajectory(i), candidate);
+            const auto view = prepared.view();
+            const auto profile = m_objective.deviation_profile(i, view);
+            double deviation_m = profile.max_m;
+            const double non_knn_gain = m_objective.separable(i, view, profile) - m_separable[i] +
+                                        m_join.gain(i, view, deviation_m) + m_range.gain(i, view);
+            const double knn_gain_to_beat = std::isfinite(best.gain)
+                                                ? best.gain - non_knn_gain
+                                                : -std::numeric_limits<double>::infinity();
+            const double gain =
+                non_knn_gain +
+                m_knn.propose_bounded(i, view, m_state_error[i] + deviation_m, knn_gain_to_beat);
+            if (gain > best.gain)
+                best = {gain, candidate};
+        }
+        return best;
+    }
+
+    PreparedMove prepare_move(std::size_t i, std::span<const std::size_t> candidate) const {
+        PreparedMove move;
+        move.prepared.assign(m_db.trajectory(i), candidate);
+        const auto view = move.prepared.view();
+        const auto profile = m_objective.deviation_profile(i, view);
+        move.deviation_m = profile.max_m;
+        move.separable = m_objective.separable(i, view, profile);
+        move.join_outcomes = m_join.outcomes(i, view);
+        move.range_coverage = m_range.coverage(i, view);
+        move.knn_distances = m_knn.distances(i, view, false);
+        return move;
+    }
+
+    double watch_and_correct(
+        std::span<const std::pair<std::size_t, std::span<const std::size_t>>> additions) {
+        const double before_watch = m_knn.metric();
+        const std::size_t n = m_db.size();
+        std::vector<std::vector<PreparedTrajectory>> prepared(n);
+        std::vector<std::vector<core::TrajectoryView>> versions(n);
+        for (const auto &[i, cand] : additions) {
+            prepared[i].emplace_back(m_db.trajectory(i), cand);
+            versions[i].push_back(prepared[i].back().view());
+        }
+        m_knn.watch(versions, m_state);
+        const double correction =
+            m_objective.scale(Objective::Knn) * (m_knn.metric() - before_watch);
+        m_value += correction;
+        return correction;
+    }
+
+    void commit_move(std::size_t i, const JoinState::Proposal &join_prop,
+                     const RangeState::Proposal &range_prop, std::span<const double> knn_distances,
+                     PreparedTrajectory prepared, std::vector<std::size_t> new_kept,
+                     double new_separable, double new_deviation_m) {
+        m_join.apply(join_prop);
+        m_range.apply(range_prop);
+        m_knn.apply(i, knn_distances);
+        m_owned[i] = std::move(prepared);
+        m_state[i] = m_owned[i].view();
+        m_kept[i] = std::move(new_kept);
+        m_separable[i] = new_separable;
+        m_state_error[i] = new_deviation_m;
+    }
+
+    static bool higher_gain_first(const std::pair<double, std::size_t> &a,
+                                  const std::pair<double, std::size_t> &b) {
+        return a.first > b.first || (a.first == b.first && a.second < b.second);
+    }
+
+    void run_refine_rounds(std::size_t max_rounds, double min_round_gain, std::string_view label) {
+        const std::size_t n = m_db.size();
         for (std::size_t round = 1; round <= max_rounds; ++round) {
             auto start = std::chrono::steady_clock::now();
             std::vector<Offer> offers(n);
             core::parallel_for(n, [&](std::size_t i) {
-                if (kept[i].size() < 3 || kept[i].size() >= db.trajectory(i).size())
+                if (m_kept[i].size() < 3 || m_kept[i].size() >= m_db.trajectory(i).size())
                     return;
-                auto &maker = maker_for(makers, objective, i, caps[i]);
-                const auto rw = range.weights(i);
+                auto &maker = maker_for(m_makers, m_objective, i, m_caps[i]);
                 const auto proposals = maker.greedy().refine_candidates(
-                    kept[i], rw, objective.scale(Objective::Range), objective.segments(i));
-                Offer best;
-                for (const auto &candidate : proposals) {
-                    const PreparedTrajectory prepared(db.trajectory(i), candidate);
-                    const auto view = prepared.view();
-                    const auto prof = objective.deviation_profile(i, view);
-                    double dev = prof.max_m;
-                    const double base = objective.separable(i, view, prof) - separable[i] +
-                                        join.gain(i, view, dev) + range.gain(i, view);
-                    const double gain =
-                        base + knn.propose_bounded(i, view, state_error[i] + dev, best.gain - base);
-                    if (gain > best.gain)
-                        best = {gain, candidate};
-                }
-                if (!best.kept.empty())
-                    offers[i] = std::move(best);
+                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range));
+                offers[i] = score_best(i, proposals, kMinImprovement);
             });
             const double sweep_s = core::seconds_since(start);
             start = std::chrono::steady_clock::now();
@@ -553,120 +647,72 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                                          label, round, sweep_s);
                 break;
             }
-            const double before_watch = knn.metric();
-            {
-                std::vector<std::vector<PreparedTrajectory>> prepared(n);
-                std::vector<std::vector<core::TrajectoryView>> versions(n);
-                for (const auto &[gain, i] : active) {
-                    prepared[i].emplace_back(db.trajectory(i), offers[i].kept);
-                    versions[i].push_back(prepared[i].back().view());
-                }
-                knn.watch(versions, state);
-            }
-            const double knn_correction =
-                objective.scale(Objective::Knn) * (knn.metric() - before_watch);
-            value += knn_correction;
+            std::vector<std::pair<std::size_t, std::span<const std::size_t>>> additions;
+            additions.reserve(active.size());
+            for (const auto &[gain, i] : active)
+                additions.push_back({i, offers[i].kept});
+            const double knn_correction = watch_and_correct(additions);
             const double watch_s = core::seconds_since(start);
             start = std::chrono::steady_clock::now();
 
-            std::ranges::sort(active, [](const auto &a, const auto &b) {
-                return a.first > b.first || (a.first == b.first && a.second < b.second);
-            });
+            std::ranges::sort(active, higher_gain_first);
             // Every active candidate's deviation, separable score, join outcomes, range coverage,
             // and watched kNN distances depend only on that trajectory and fixed originals, so
             // compute all of them in parallel before the sequential exact commit loop
             const std::size_t m = active.size();
-            std::vector<std::optional<PreparedTrajectory>> next_prepared(m);
-            std::vector<double> next_dev(m), next_sep(m);
-            std::vector<std::vector<char>> next_join(m), next_range(m);
-            std::vector<std::vector<double>> next_knn(m);
+            std::vector<PreparedMove> moves(m);
             core::parallel_for(m, [&](std::size_t idx) {
                 const auto i = active[idx].second;
-                next_prepared[idx].emplace(db.trajectory(i), offers[i].kept);
-                const auto view = next_prepared[idx]->view();
-                const auto prof = objective.deviation_profile(i, view);
-                next_dev[idx] = prof.max_m;
-                next_sep[idx] = objective.separable(i, view, prof);
-                next_join[idx] = join.outcomes(i, view);
-                next_range[idx] = range.coverage(i, view);
-                next_knn[idx] = knn.distances(i, view, false);
+                moves[idx] = prepare_move(i, offers[i].kept);
             });
-            const double before = value;
+
+            const double before = m_value;
             std::size_t accepted = 0;
             for (std::size_t idx = 0; idx < m; ++idx) {
                 const auto i = active[idx].second;
-                auto join_prop = join.propose(i, std::move(next_join[idx]));
-                auto range_prop = range.propose(i, std::move(next_range[idx]));
-                const double gain = next_sep[idx] - separable[i] + join_prop.gain +
-                                    range_prop.gain + knn.propose(i, next_knn[idx]);
+                auto &move = moves[idx];
+                const auto join_prop = m_join.propose(i, std::move(move.join_outcomes));
+                const auto range_prop = m_range.propose(i, std::move(move.range_coverage));
+                const double gain = move.separable - m_separable[i] + join_prop.gain +
+                                    range_prop.gain + m_knn.propose(i, move.knn_distances);
                 if (gain > kMinImprovement) {
-                    join.apply(join_prop);
-                    range.apply(range_prop);
-                    knn.apply(i, next_knn[idx]);
-                    owned[i] = std::move(*next_prepared[idx]);
-                    state[i] = owned[i].view();
-                    kept[i] = std::move(offers[i].kept);
-                    separable[i] = next_sep[idx];
-                    state_error[i] = next_dev[idx];
-                    value += gain;
+                    commit_move(i, join_prop, range_prop, move.knn_distances,
+                                std::move(move.prepared), std::move(offers[i].kept), move.separable,
+                                move.deviation_m);
+                    m_value += gain;
                     ++accepted;
                 }
             }
             std::cout << std::format(
                 "teacher: {} round {}: {} candidates, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
-                label, round, active.size(), accepted, before, value, knn_correction, sweep_s,
+                label, round, active.size(), accepted, before, m_value, knn_correction, sweep_s,
                 watch_s, core::seconds_since(start));
-            if (accepted == 0 || (value - before) < min_round_gain)
+            if (accepted == 0 || (m_value - before) < min_round_gain)
                 break;
         }
-    };
+    }
 
     // Point-level budget trading: move 1 point directly from a refined seller (drop 1 knot) to a
     // refined buyer (insert 1 unkept point), breaking the fixed-recipe wall on budget allocation
     // too
-    auto run_point_trade_rounds = [&](std::size_t max_rounds, double min_round_gain,
-                                      std::string_view label) -> std::size_t {
+    std::size_t run_point_trade_rounds(std::size_t max_rounds, double min_round_gain,
+                                       std::string_view label) {
+        const std::size_t n = m_db.size();
         std::size_t total_accepted = 0;
         for (std::size_t round = 1; round <= max_rounds; ++round) {
             auto start = std::chrono::steady_clock::now();
-            struct TradeOffer {
-                double gain = -std::numeric_limits<double>::infinity();
-                std::vector<std::size_t> kept;
-            };
-            std::vector<TradeOffer> buy(n), sell(n);
+            std::vector<Offer> buy(n), sell(n);
             core::parallel_for(n, [&](std::size_t i) {
-                auto &maker = maker_for(makers, objective, i, caps[i]);
-                const auto range_weights = range.weights(i);
+                auto &maker = maker_for(m_makers, m_objective, i, m_caps[i]);
                 const auto proposals = maker.greedy().point_trade_candidates(
-                    kept[i], range_weights, objective.scale(Objective::Range),
-                    objective.segments(i));
-                auto score_best = [&](const std::vector<std::vector<std::size_t>> &candidates) {
-                    TradeOffer best;
-                    for (const auto &candidate : candidates) {
-                        const PreparedTrajectory prepared(db.trajectory(i), candidate);
-                        const auto view = prepared.view();
-                        const auto deviation_profile = objective.deviation_profile(i, view);
-                        double candidate_deviation_m = deviation_profile.max_m;
-                        const double non_knn_gain =
-                            objective.separable(i, view, deviation_profile) - separable[i] +
-                            join.gain(i, view, candidate_deviation_m) + range.gain(i, view);
-                        const double knn_gain_to_beat =
-                            std::isfinite(best.gain) ? best.gain - non_knn_gain
-                                                     : -std::numeric_limits<double>::infinity();
-                        const double gain =
-                            non_knn_gain +
-                            knn.propose_bounded(i, view, state_error[i] + candidate_deviation_m,
-                                                knn_gain_to_beat);
-                        if (gain > best.gain)
-                            best = {gain, candidate};
-                    }
-                    return best;
-                };
+                    m_kept[i], m_range.weights(i), m_objective.scale(Objective::Range));
                 if (!proposals.adds.empty())
-                    buy[i] = score_best(proposals.adds);
+                    buy[i] =
+                        score_best(i, proposals.adds, -std::numeric_limits<double>::infinity());
                 if (!proposals.drops.empty())
-                    sell[i] = score_best(proposals.drops);
+                    sell[i] =
+                        score_best(i, proposals.drops, -std::numeric_limits<double>::infinity());
             });
             const double sweep_s = core::seconds_since(start);
             start = std::chrono::steady_clock::now();
@@ -678,9 +724,6 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                 if (std::isfinite(sell[i].gain))
                     sellers.push_back({sell[i].gain, i});
             }
-            auto higher_gain_first = [](const auto &a, const auto &b) {
-                return a.first > b.first || (a.first == b.first && a.second < b.second);
-            };
             std::ranges::sort(buyers, higher_gain_first);
             std::ranges::sort(sellers, higher_gain_first);
             std::vector<char> used(n, 0);
@@ -703,144 +746,99 @@ Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                 break;
             }
 
-            const double before_watch = knn.metric();
-            {
-                std::vector<std::vector<PreparedTrajectory>> prepared(n);
-                std::vector<std::vector<core::TrajectoryView>> versions(n);
-                for (const auto &[seller, buyer] : pairs) {
-                    prepared[seller].emplace_back(db.trajectory(seller), sell[seller].kept);
-                    versions[seller].push_back(prepared[seller].back().view());
-                    prepared[buyer].emplace_back(db.trajectory(buyer), buy[buyer].kept);
-                    versions[buyer].push_back(prepared[buyer].back().view());
-                }
-                knn.watch(versions, state);
+            std::vector<std::pair<std::size_t, std::span<const std::size_t>>> additions;
+            additions.reserve(2 * pairs.size());
+            for (const auto &[seller, buyer] : pairs) {
+                additions.push_back({seller, sell[seller].kept});
+                additions.push_back({buyer, buy[buyer].kept});
             }
-            const double knn_correction =
-                objective.scale(Objective::Knn) * (knn.metric() - before_watch);
-            value += knn_correction;
+            const double knn_correction = watch_and_correct(additions);
             const double watch_s = core::seconds_since(start);
             start = std::chrono::steady_clock::now();
 
             // Precompute exact independent outcomes/distances for all matched sellers and buyers
             const std::size_t pair_count = pairs.size();
-            std::vector<std::optional<PreparedTrajectory>> seller_prepared(pair_count),
-                buyer_prepared(pair_count);
-            std::vector<double> seller_deviation_m(pair_count), seller_separable_score(pair_count),
-                buyer_deviation_m(pair_count), buyer_separable_score(pair_count);
-            std::vector<std::vector<char>> seller_join_outcomes(pair_count),
-                seller_range_coverage(pair_count), buyer_join_outcomes(pair_count),
-                buyer_range_coverage(pair_count);
-            std::vector<std::vector<double>> seller_knn_distances(pair_count),
-                buyer_knn_distances(pair_count);
+            std::vector<PreparedMove> seller_moves(pair_count), buyer_moves(pair_count);
             core::parallel_for(pair_count, [&](std::size_t pair_idx) {
                 const auto [seller, buyer] = pairs[pair_idx];
-                seller_prepared[pair_idx].emplace(db.trajectory(seller), sell[seller].kept);
-                const auto seller_view = seller_prepared[pair_idx]->view();
-                const auto seller_profile = objective.deviation_profile(seller, seller_view);
-                seller_deviation_m[pair_idx] = seller_profile.max_m;
-                seller_separable_score[pair_idx] =
-                    objective.separable(seller, seller_view, seller_profile);
-                seller_join_outcomes[pair_idx] = join.outcomes(seller, seller_view);
-                seller_range_coverage[pair_idx] = range.coverage(seller, seller_view);
-                seller_knn_distances[pair_idx] = knn.distances(seller, seller_view, false);
-
-                buyer_prepared[pair_idx].emplace(db.trajectory(buyer), buy[buyer].kept);
-                const auto buyer_view = buyer_prepared[pair_idx]->view();
-                const auto buyer_profile = objective.deviation_profile(buyer, buyer_view);
-                buyer_deviation_m[pair_idx] = buyer_profile.max_m;
-                buyer_separable_score[pair_idx] =
-                    objective.separable(buyer, buyer_view, buyer_profile);
-                buyer_join_outcomes[pair_idx] = join.outcomes(buyer, buyer_view);
-                buyer_range_coverage[pair_idx] = range.coverage(buyer, buyer_view);
-                buyer_knn_distances[pair_idx] = knn.distances(buyer, buyer_view, false);
+                seller_moves[pair_idx] = prepare_move(seller, sell[seller].kept);
+                buyer_moves[pair_idx] = prepare_move(buyer, buy[buyer].kept);
             });
 
-            const double before = value;
+            const double before = m_value;
             std::size_t accepted = 0;
             for (std::size_t pair_idx = 0; pair_idx < pair_count; ++pair_idx) {
                 const auto [seller, buyer] = pairs[pair_idx];
-                auto previous_kept = kept[seller];
-                auto previous_knn_distances = knn.stored(seller);
-                const double previous_separable_score = separable[seller];
-                const double previous_deviation_m = state_error[seller];
+                auto old_owned = std::move(m_owned[seller]);
+                auto old_kept = std::move(m_kept[seller]);
+                auto old_join = m_join.stored(seller);
+                auto old_range = m_range.stored(seller);
+                auto old_knn = m_knn.stored(seller);
+                const double old_separable = m_separable[seller];
+                const double old_deviation_m = m_state_error[seller];
 
-                auto seller_join_proposal =
-                    join.propose(seller, std::move(seller_join_outcomes[pair_idx]));
-                auto seller_range_proposal =
-                    range.propose(seller, std::move(seller_range_coverage[pair_idx]));
-                const double seller_gain = seller_separable_score[pair_idx] - separable[seller] +
-                                           seller_join_proposal.gain + seller_range_proposal.gain +
-                                           knn.propose(seller, seller_knn_distances[pair_idx]);
-                join.apply(seller_join_proposal);
-                range.apply(seller_range_proposal);
-                knn.apply(seller, seller_knn_distances[pair_idx]);
-                owned[seller] = std::move(*seller_prepared[pair_idx]);
-                state[seller] = owned[seller].view();
-                kept[seller] = std::move(sell[seller].kept);
-                separable[seller] = seller_separable_score[pair_idx];
-                state_error[seller] = seller_deviation_m[pair_idx];
+                auto &s_move = seller_moves[pair_idx];
+                const auto s_join = m_join.propose(seller, std::move(s_move.join_outcomes));
+                const auto s_range = m_range.propose(seller, std::move(s_move.range_coverage));
+                const double seller_gain = s_move.separable - old_separable + s_join.gain +
+                                           s_range.gain +
+                                           m_knn.propose(seller, s_move.knn_distances);
+                commit_move(seller, s_join, s_range, s_move.knn_distances,
+                            std::move(s_move.prepared), std::move(sell[seller].kept),
+                            s_move.separable, s_move.deviation_m);
 
-                auto buyer_join_proposal =
-                    join.propose(buyer, std::move(buyer_join_outcomes[pair_idx]));
-                auto buyer_range_proposal =
-                    range.propose(buyer, std::move(buyer_range_coverage[pair_idx]));
-                const double buyer_gain = buyer_separable_score[pair_idx] - separable[buyer] +
-                                          buyer_join_proposal.gain + buyer_range_proposal.gain +
-                                          knn.propose(buyer, buyer_knn_distances[pair_idx]);
+                auto &b_move = buyer_moves[pair_idx];
+                const auto b_join = m_join.propose(buyer, std::move(b_move.join_outcomes));
+                const auto b_range = m_range.propose(buyer, std::move(b_move.range_coverage));
+                const double buyer_gain = b_move.separable - m_separable[buyer] + b_join.gain +
+                                          b_range.gain + m_knn.propose(buyer, b_move.knn_distances);
                 if (seller_gain + buyer_gain > kMinImprovement) {
-                    join.apply(buyer_join_proposal);
-                    range.apply(buyer_range_proposal);
-                    knn.apply(buyer, buyer_knn_distances[pair_idx]);
-                    owned[buyer] = std::move(*buyer_prepared[pair_idx]);
-                    state[buyer] = owned[buyer].view();
-                    kept[buyer] = std::move(buy[buyer].kept);
-                    separable[buyer] = buyer_separable_score[pair_idx];
-                    state_error[buyer] = buyer_deviation_m[pair_idx];
-                    value += seller_gain + buyer_gain;
+                    commit_move(buyer, b_join, b_range, b_move.knn_distances,
+                                std::move(b_move.prepared), std::move(buy[buyer].kept),
+                                b_move.separable, b_move.deviation_m);
+                    m_value += seller_gain + buyer_gain;
                     ++accepted;
                 } else {
-                    PreparedTrajectory previous_prepared(db.trajectory(seller), previous_kept);
-                    const auto previous_view = previous_prepared.view();
-                    join.apply(join.propose(seller, previous_view));
-                    range.apply(range.propose(seller, previous_view));
-                    knn.apply(seller, previous_knn_distances);
-                    owned[seller] = std::move(previous_prepared);
-                    state[seller] = owned[seller].view();
-                    kept[seller] = std::move(previous_kept);
-                    separable[seller] = previous_separable_score;
-                    state_error[seller] = previous_deviation_m;
+                    commit_move(seller, JoinState::Proposal{seller, 0.0, std::move(old_join)},
+                                RangeState::Proposal{seller, 0.0, std::move(old_range)}, old_knn,
+                                std::move(old_owned), std::move(old_kept), old_separable,
+                                old_deviation_m);
                 }
             }
             total_accepted += accepted;
             std::cout << std::format(
                 "teacher: {} round {}: {} pairs, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
-                label, round, pair_count, accepted, before, value, knn_correction, sweep_s, watch_s,
-                core::seconds_since(start));
-            if (accepted == 0 || (value - before) < min_round_gain)
+                label, round, pair_count, accepted, before, m_value, knn_correction, sweep_s,
+                watch_s, core::seconds_since(start));
+            if (accepted == 0 || (m_value - before) < min_round_gain)
                 break;
         }
         return total_accepted;
-    };
-
-    // Alternating (refine -> point-trade) cycles + final knot polish under one convergence rule
-    for (std::size_t cycle = 1; cycle <= kMaxRefineCycles; ++cycle) {
-        run_refine_rounds(kMaxRefineRounds, kMinRoundGain, std::format("refine{}", cycle));
-        if (cycle == kMaxRefineCycles ||
-            run_point_trade_rounds(kMaxRefineRounds, kMinRoundGain,
-                                   std::format("point-trade{}", cycle)) == 0)
-            break;
     }
-    const auto terms = objective.metrics(kept);
-    const double exact = objective.total(terms);
-    std::cout << std::format(
-        "teacher: refine J_T tracked {:.6f}, exact {:.6f}; tracked/exact kNN {:.6f}/{:.6f}, "
-        "range {:.6f}/{:.6f}, join {:.6f}/{:.6f}\n",
-        value, exact, knn.metric(), terms[Objective::Knn], range.metric(), terms[Objective::Range],
-        join.metric(), terms[Objective::Join]);
-    if (exact < start_value)
-        return {start_kept, start_value, {}, true};
-    return {std::move(kept), exact, terms, false};
+
+    const core::TrajectoryDb &m_db;
+    const Objective &m_objective;
+    const std::vector<std::size_t> &m_caps;
+    Makers &m_makers;
+    KeptPointsPerTrajectory m_kept;
+    std::vector<PreparedTrajectory> m_owned;
+    std::vector<core::TrajectoryView> m_state;
+    std::optional<JoinState> m_owned_join;
+    std::optional<RangeState> m_owned_range;
+    std::optional<KnnState> m_owned_knn;
+    JoinState &m_join;
+    RangeState &m_range;
+    KnnState &m_knn;
+    std::vector<double> m_separable, m_state_error;
+    double m_value = 0.0;
+};
+
+Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
+                      const std::vector<std::size_t> &caps, Makers &makers,
+                      KeptPointsPerTrajectory kept, double start_value,
+                      Search::Trackers *reused = nullptr) {
+    return Refiner(db, objective, caps, makers, std::move(kept), start_value, reused).run();
 }
 
 std::string wins(const Methods &method) {
@@ -904,8 +902,7 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 
     const auto &db = m_db;
     const auto &objective = m_objective;
-    const auto equal_budgets = allocation::create_trajectory_budgets(
-        db, allocation::AllocatorType::SizeProportional, total_budget, 0.0);
+    const auto equal_budgets = allocation::proportional_budget(db, total_budget, 0.0);
     // About 4x the mean interior budget, at least 6, never below the equal share
     const double mean_interior =
         static_cast<double>(total_budget - 2 * db.size()) / static_cast<double>(db.size());
@@ -916,9 +913,8 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 
     std::map<std::string, Arm, std::less<>> outputs;
     // Returns the arm's exact terms; known skips recomputing them
-    auto keep = [&](std::string_view name, const Candidates &from, const Methods &method,
-                    std::optional<Objective::Terms> known = {}) {
-        auto kept = assemble(from, method);
+    auto keep = [&](std::string_view name, const KeptPointsPerTrajectory &kept,
+                    const Methods &method, std::optional<Objective::Terms> known = {}) {
         const auto metrics = known ? *known : objective.metrics(kept);
         const double j_t = objective.total(metrics);
         std::cout << std::format("teacher {}: {}, J_T {:.4f}\n", name, wins(method), j_t);
@@ -944,17 +940,16 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     // independently
     const Methods rdp_methods(db.size(), kRdp);
     Makers makers(db.size());
-    const auto partners = make_candidates(objective, equal_budgets, caps, makers, &rdp_methods);
+    const auto partners = make_selected(objective, equal_budgets, caps, makers, rdp_methods);
     timed("candidates");
-    const auto curves =
-        build_curves(db, objective, partners[kRdp], caps, makers, !needs_candidates);
+    const auto curves = build_curves(db, objective, partners, caps, makers, !needs_candidates);
     timed(std::format("value curves up to {} points", cap));
 
     if (want_budget_rdp) {
         double value = 0;
         const auto budgets = allocate(curves.rdp, total_budget, &value);
         report("RDP allocation", value, budgets);
-        keep("BUDGET_RDP", make_candidates(objective, budgets, caps, makers, &rdp_methods),
+        keep("BUDGET_RDP", make_selected(objective, budgets, caps, makers, rdp_methods),
              rdp_methods);
     }
     if (!needs_candidates)
@@ -964,20 +959,24 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     const auto budgets = allocate(curves.best, total_budget, &value);
     report("allocation", value, budgets);
     const auto choice = curve_methods(curves.best, budgets);
-    const auto candidates =
-        make_candidates(objective, budgets, caps, makers, needs_loop ? nullptr : &choice);
+    if (!needs_loop) {
+        if (want_choice)
+            keep("BUDGET_CHOICE", make_selected(objective, budgets, caps, makers, choice), choice);
+        return collect(outputs, arms);
+    }
+
+    const auto candidates = make_candidates(objective, budgets, caps, makers);
     std::optional<Objective::Terms> choice_metrics;
     if (want_choice)
-        choice_metrics = keep("BUDGET_CHOICE", candidates, choice);
-    if (!needs_loop)
-        return collect(outputs, arms);
+        choice_metrics = keep("BUDGET_CHOICE", assemble(candidates, choice), choice);
 
     Search search(db, objective, candidates, choice);
     const auto checked = checked_loop(objective, candidates, choice, choice_metrics,
                                       search.run(m_seed), "BUDGET_LOOP");
     timed("BUDGET_LOOP");
     if (want_loop)
-        keep("BUDGET_LOOP", candidates, checked.methods, checked.metrics);
+        keep("BUDGET_LOOP", assemble(candidates, checked.methods), checked.methods,
+             checked.metrics);
     if (want_refine) {
         auto trackers = search.trackers();
         auto refined =
@@ -992,8 +991,7 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 }
 
 std::vector<Arm> Teacher::single_recipes(std::size_t total_budget) const {
-    const auto budgets = allocation::create_trajectory_budgets(
-        m_db, allocation::AllocatorType::SizeProportional, total_budget, 0.0);
+    const auto budgets = allocation::proportional_budget(m_db, total_budget, 0.0);
     Makers makers(m_db.size());
     const auto candidates = make_candidates(m_objective, budgets, budgets, makers);
     std::vector<Arm> arms;

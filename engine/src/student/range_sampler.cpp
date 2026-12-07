@@ -38,7 +38,7 @@ SampledRangeIndex build_sampled_range_index(const core::TrajectoryDb &db,
     index.ep_weight.assign(num_trajs, 0.0);
     index.uncov_frac.assign(num_trajs, 0.0);
     index.uncov_count_norm.assign(num_trajs, 0.0);
-    if (num_trajs < shape.min_results || target_boxes == 0)
+    if (num_trajs < shape.min_results || target_boxes == 0 || shape.box_size_m <= 0.0)
         return index;
 
     // Grid cells as large as a box, so a box overlaps at most 2 cells per axis

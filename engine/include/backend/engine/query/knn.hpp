@@ -1,7 +1,6 @@
 #pragma once
 
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/query/frechet_helper.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,7 +36,7 @@ struct KnnConfig {
 struct KnnWorkload {
     core::TrajectoryDb queries;
     std::vector<KnnQuery> entries;
-    std::size_t k;
+    std::size_t k = 0;
 };
 
 // Samples query_count trajectories from query_pool (the held-out split) and stores their k

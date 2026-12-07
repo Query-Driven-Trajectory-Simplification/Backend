@@ -11,10 +11,10 @@ namespace student {
 
 namespace {
 
-using Probe = TimedPoint;
+constexpr std::size_t kMaxBoxes = 65000; // fits in uint16_t box indices
 
-std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
-                                std::size_t count) {
+std::vector<TimedPoint> build_probes(const core::TrajectoryView &traj, double max_gap_seconds,
+                                     std::size_t count) {
     const std::size_t traj_len = traj.size();
     if (traj_len < 2)
         return {};
@@ -38,7 +38,7 @@ std::vector<Probe> build_probes(const core::TrajectoryView &traj, double max_gap
             segment_indices.push_back(idx);
         }
     }
-    std::vector<Probe> probes;
+    std::vector<TimedPoint> probes;
     probes.reserve(count);
     if (total_duration <= 0.0) {
         // No probe-able interval: spread probes over the whole time span
@@ -96,13 +96,13 @@ RangeCoverage build_range_coverage(const core::TrajectoryView &traj,
     if (pool_size == 0 || boxes.empty())
         return coverage; // no uncovered boxes: the budget goes to shape and where-at
 
-    const std::size_t num_boxes = std::min<std::size_t>(boxes.size(), 65000);
+    const std::size_t num_boxes = std::min(boxes.size(), kMaxBoxes);
     double box_weight_sum = 0.0;
     for (std::size_t box_idx = 0; box_idx < num_boxes; ++box_idx) {
         const auto &sampled_box = boxes[box_idx];
         const auto &box = sampled_box.box;
         bool is_covered = false;
-        const auto unit_id = static_cast<std::uint16_t>(coverage.box_weight.size());
+        const auto box_id = static_cast<std::uint16_t>(coverage.box_weight.size());
         for (std::size_t pool_pos = 0; pool_pos < pool_size; ++pool_pos) {
             const std::size_t pt_idx = pool[pool_pos];
             const std::int64_t pt_t = traj.t[pt_idx];
@@ -112,7 +112,7 @@ RangeCoverage build_range_coverage(const core::TrajectoryView &traj,
                 break;
             const double pt_x = traj.x[pt_idx], pt_y = traj.y[pt_idx];
             if (pt_x >= box.x_min && pt_x <= box.x_max && pt_y >= box.y_min && pt_y <= box.y_max) {
-                coverage.boxes_covered_by[pool_pos].push_back(unit_id);
+                coverage.boxes_covered_by[pool_pos].push_back(box_id);
                 is_covered = true;
             }
         }
@@ -141,11 +141,9 @@ RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::
 
     double full_arc_length = cumulative_arc_at_point.back();
     full_arc_length = std::max(1.0, full_arc_length);
-    double inverse_arc_length = 1 / full_arc_length;
+    double inverse_arc_length = 1.0 / full_arc_length;
 
-    RouteArc arc_info = {.metres_at = cumulative_arc_at_point, .inv_length = inverse_arc_length};
-
-    return arc_info;
+    return {.metres_at = std::move(cumulative_arc_at_point), .inv_length = inverse_arc_length};
 }
 
 WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,

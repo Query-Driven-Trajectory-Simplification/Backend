@@ -12,6 +12,7 @@
 #include "backend/engine/teacher/workloads.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -20,7 +21,6 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -79,13 +79,6 @@ class TeacherTest : public ::testing::Test {
     void TearDown() override { std::filesystem::remove_all(m_dir); }
     std::filesystem::path m_dir;
 };
-
-teacher::KeptPointsPerTrajectory endpoints(const core::TrajectoryDb &db) {
-    teacher::KeptPointsPerTrajectory kept(db.size());
-    for (std::size_t i = 0; i < db.size(); ++i)
-        kept[i] = {0, db.trajectory(i).size() - 1};
-    return kept;
-}
 
 teacher::KeptPointsPerTrajectory every_point(const core::TrajectoryDb &db) {
     teacher::KeptPointsPerTrajectory kept(db.size());
@@ -226,7 +219,7 @@ TEST_F(TeacherTest, ObjectiveIsZeroAtTheFloorAndTracksJoinExactly) {
         // kNN off: its ranking term is tracked by KnnState, tested below
         const teacher::Objective objective(db, workloads, {.term_weights = {0, 1, 1, 1}});
 
-        const auto floor = endpoints(db);
+        const auto floor = core::endpoints_only(db);
         EXPECT_NEAR(objective.total(floor), 0.0, 1e-12);
         EXPECT_GT(objective.total(every_point(db)), 0.0);
 
@@ -296,7 +289,7 @@ TEST_F(TeacherTest, RangeObjectiveUsesMacroF1EvenWhenRecallPrefersAnotherSolutio
         {{99, 101, -1, 1, 1, 1}, {4, 5, 6, 7}},
         {{999, 1001, -1, 1, 1, 1}, {}}}; // Empty references do not enter the macro mean
     const teacher::Objective objective(db, workloads, {.term_weights = {0, 1, 0, 0}});
-    auto concentrated = endpoints(db), balanced = endpoints(db);
+    auto concentrated = core::endpoints_only(db), balanced = core::endpoints_only(db);
     for (const auto i : {0u, 1u, 2u, 3u})
         concentrated[i] = {0, 1, 2};
     for (const auto i : {0u, 1u, 4u})
@@ -315,7 +308,7 @@ TEST_F(TeacherTest, RangeStateAndIndependentMarginalsMatchTheEvaluator) {
     const auto db = random_db(2, 24, 20);
     const auto workloads = teacher::load_or_build_workloads(db, small_config(), 9, m_dir);
     const teacher::Objective objective(db, workloads, {.term_weights = {0, 1, 0, 0}});
-    auto state = endpoints(db);
+    auto state = core::endpoints_only(db);
     const auto floor = state, full = every_point(db);
     const teacher::PreparedTrajectories prepared_floor(db, floor), prepared_full(db, full);
     const auto floor_views = prepared_floor.views(), full_views = prepared_full.views();
@@ -380,10 +373,10 @@ TEST_F(TeacherTest, SeveralJoinTermsAreTrackedExactly) {
     {
         const teacher::Objective objective(db, workloads, {.term_weights = {0, 1, 1, 1}});
         EXPECT_EQ(objective.slots(), db.size() * 3u);
-        EXPECT_NEAR(objective.total(endpoints(db)), 0.0, 1e-12);
+        EXPECT_NEAR(objective.total(core::endpoints_only(db)), 0.0, 1e-12);
         EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Join], 1.0);
 
-        auto state = endpoints(db);
+        auto state = core::endpoints_only(db);
         const auto floor = state, full = every_point(db);
         const teacher::PreparedTrajectories prepared_floor(db, floor), prepared_full(db, full);
         const auto floor_views = prepared_floor.views(), full_views = prepared_full.views();
@@ -456,7 +449,7 @@ TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
     };
 
     std::mt19937_64 rng(31);
-    auto kept = endpoints(db);
+    auto kept = core::endpoints_only(db);
     for (std::size_t i = 0; i < db.size(); ++i) {
         for (std::size_t k = 1; k + 1 < db.trajectory(i).size(); ++k)
             if (rng() % 3 == 0)
@@ -465,7 +458,7 @@ TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
     }
     double expected = 0;
     for (std::size_t term = 0; term < 3; ++term) {
-        const double floor = macro_f1(endpoints(db), term);
+        const double floor = macro_f1(core::endpoints_only(db), term);
         EXPECT_NEAR(objective.join_floor(term), floor, 1e-12);
         expected += (macro_f1(kept, term) - floor) / (1.0 - floor) / 3.0;
     }
@@ -476,7 +469,7 @@ TEST_F(TeacherTest, RankingKnnIsTrackedExactly) {
     const auto db = random_db(2, 24, 20);
     const auto workloads = teacher::load_or_build_workloads(db, small_config(), 9, m_dir);
     const teacher::Objective objective(db, workloads);
-    const auto floor = endpoints(db), full = every_point(db);
+    const auto floor = core::endpoints_only(db), full = every_point(db);
     EXPECT_NEAR(objective.total(floor), 0.0, 1e-12);
     EXPECT_DOUBLE_EQ(objective.metrics(full)[teacher::Objective::Knn], 1.0);
 
@@ -542,7 +535,7 @@ TEST_F(TeacherTest, ContinuousKnnNearTiesMatchFullScoringThroughSwitches) {
     config.k = 1;
     config.join_eps_m = 2.0;
     const auto workloads = teacher::load_or_build_workloads(db, config, 99, m_dir);
-    const auto full = every_point(db), floor = endpoints(db);
+    const auto full = every_point(db), floor = core::endpoints_only(db);
     const teacher::PreparedTrajectories prepared_full(db, full), prepared_floor(db, floor);
     const auto full_views = prepared_full.views(), floor_views = prepared_floor.views();
     const teacher::Objective objective(db, workloads);
@@ -671,7 +664,7 @@ TEST_F(TeacherTest, HeldOutJoinScoresOriginalQueriesAgainstCompressedPartners) {
     EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Join], 1.0);
 
     std::mt19937_64 rng(21);
-    auto kept = endpoints(db);
+    auto kept = core::endpoints_only(db);
     for (std::size_t i = 0; i < db.size(); ++i) {
         for (std::size_t k = 1; k + 1 < db.trajectory(i).size(); ++k)
             if (rng() % 4 == 0)
@@ -771,7 +764,7 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
             const auto orig_views = prepared_orig.views();
             const teacher::JoinState orig_join(objective, orig_views);
             for (int trial = 0; trial < 4; ++trial) {
-                auto kept = endpoints(db);
+                auto kept = core::endpoints_only(db);
                 if (trial == 1)
                     kept = every_point(db);
                 else if (trial > 1)
@@ -926,6 +919,8 @@ TEST(TradeMatching, AdvancesOnlyPastUsedSellers) {
     EXPECT_EQ(first, sellers.size());
 }
 
+namespace {
+
 // Each trajectory of random_db twice, the copy shift metres north
 core::TrajectoryDb near_duplicates(std::uint64_t seed, std::size_t count, std::size_t length,
                                    double shift = 1e-4) {
@@ -950,10 +945,11 @@ core::TrajectoryDb near_duplicates(std::uint64_t seed, std::size_t count, std::s
     return {std::move(offsets), std::move(ids), std::move(t), std::move(lat), std::move(lon)};
 }
 
+} // namespace
+
 TEST_F(TeacherTest, BoundedKnnProposalsMatchFullDistances) {
     const auto db = near_duplicates(5, 24, 20);
     auto config = small_config();
-    config.extra_join_eps_m.clear();
     config.k = 2;
     const auto workloads = teacher::load_or_build_workloads(db, config, 3, m_dir);
     const teacher::Objective objective(db, workloads);
@@ -999,7 +995,6 @@ TEST_F(TeacherTest, BoundedKnnProposalsMatchFullDistances) {
 TEST_F(TeacherTest, KnnStateWithNoValidQueriesReturnsZero) {
     const auto db = near_duplicates(5, 24, 20);
     auto config = small_config();
-    config.extra_join_eps_m.clear();
     config.k = db.size(); // no trajectory has k + 1 other trajectories, so zero valid kNN queries
     const auto workloads = teacher::load_or_build_workloads(db, config, 3, m_dir);
     const teacher::Objective objective(db, workloads);
@@ -1014,8 +1009,7 @@ TEST_F(TeacherTest, KnnStateWithNoValidQueriesReturnsZero) {
 TEST_F(TeacherTest, WatchingVersionsMakesKnnProposalsExact) {
     // Copies 20 m apart: a copy with all points sits next to its twin, inside queries' top k
     const auto db = near_duplicates(6, 24, 20, 20.0);
-    auto config = small_config();
-    config.extra_join_eps_m.clear();
+    const auto config = small_config();
     const auto workloads = teacher::load_or_build_workloads(db, config, 3, m_dir);
     const teacher::Objective objective(db, workloads);
     std::mt19937_64 rng(9);
@@ -1194,11 +1188,10 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
         const teacher::Greedy greedy(objective, i);
         const auto rw = objective.range_weights(i, {});
         const double rscale = objective.scale(teacher::Objective::Range);
-        const auto segs = objective.segments(i);
 
         // Endpoints-only: refine_candidates is empty, point_trade has no drops but can add
-        EXPECT_TRUE(greedy.refine_candidates(endpoints_kept, rw, rscale, segs).empty());
-        const auto ep_trades = greedy.point_trade_candidates(endpoints_kept, rw, rscale, segs);
+        EXPECT_TRUE(greedy.refine_candidates(endpoints_kept, rw, rscale).empty());
+        const auto ep_trades = greedy.point_trade_candidates(endpoints_kept, rw, rscale);
         EXPECT_TRUE(ep_trades.drops.empty());
         EXPECT_FALSE(ep_trades.adds.empty());
         for (const auto &cand : ep_trades.adds) {
@@ -1209,7 +1202,7 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
             EXPECT_EQ(std::ranges::adjacent_find(cand), cand.end());
         }
 
-        const auto refs = greedy.refine_candidates(mid_kept, rw, rscale, segs);
+        const auto refs = greedy.refine_candidates(mid_kept, rw, rscale);
         EXPECT_FALSE(refs.empty());
         for (const auto &cand : refs) {
             ASSERT_EQ(cand.size(), mid_kept.size());
@@ -1220,7 +1213,7 @@ TEST_F(TeacherTest, RefineAndPointTradeCandidatesPreserveInvariants) {
             EXPECT_FALSE(std::ranges::equal(cand, mid_kept));
         }
 
-        const auto trades = greedy.point_trade_candidates(mid_kept, rw, rscale, segs);
+        const auto trades = greedy.point_trade_candidates(mid_kept, rw, rscale);
         EXPECT_FALSE(trades.drops.empty());
         EXPECT_FALSE(trades.adds.empty());
         for (const auto &cand : trades.drops) {
@@ -1270,7 +1263,7 @@ TEST_F(TeacherTest, JoinMarginContributesSeparablyInsideMarginTerm) {
     EXPECT_NEAR(margin.total(kept), sum, 1e-9);
 }
 
-TEST_F(TeacherTest, DeviationProfileDistinguishesWholeTrajectorySlackFromSingleSpike) {
+TEST(Teacher, DeviationProfileDistinguishesWholeTrajectorySlackFromSingleSpike) {
     // 5-point trajectory with two identical 100 m bumps at indices 1 and 3
     std::vector<std::int64_t> t{0, 10, 20, 30, 40};
     std::vector<double> x{0.0, 100.0, 200.0, 300.0, 400.0};
@@ -1301,7 +1294,7 @@ TEST_F(TeacherTest, GreedyJointSequencePreservesInvariantsAndMatchesShapeMargin)
         const auto orig = db.trajectory(i);
         const teacher::Greedy greedy(obj, i);
         const auto rdp_seq = selection::rdp::sequence(orig, 12);
-        const auto seq = greedy.joint_sequence(12, obj, i, obj.segments(i), rdp_seq);
+        const auto seq = greedy.joint_sequence(12, rdp_seq);
         ASSERT_EQ(seq.size(), 12u);
         auto sorted = seq;
         std::ranges::sort(sorted);

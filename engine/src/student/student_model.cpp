@@ -124,6 +124,21 @@ StudentModel load_model(const std::filesystem::path &path) {
     if (in.peek() != std::char_traits<char>::eof())
         throw std::runtime_error("trailing bytes in student model: " + path.string());
 
+    if (model.num_anchors < 2)
+        throw std::runtime_error("student model requires at least 2 anchors");
+    for (std::size_t i = 1; i < model.log_anchors.size(); ++i)
+        if (!(model.log_anchors[i] > model.log_anchors[i - 1]))
+            throw std::runtime_error("student model log_anchors must be strictly increasing");
+    if (model.num_presets == 0)
+        throw std::runtime_error("student model requires at least 1 preset");
+    auto check_std = [](std::span<const float> stds, const char *stage) {
+        for (float s : stds)
+            if (!std::isfinite(s) || s <= 0.0f)
+                throw std::runtime_error(std::string("student model non-positive std in ") + stage);
+    };
+    check_std(model.s1_std, "stage 1");
+    check_std(model.s2_std, "stage 2");
+
     check_layers(model.s1_layers, model.s1_in_dim, model.num_anchors);
     check_layers(model.s2_layers, model.s2_in_dim, model.num_presets);
     return model;
@@ -136,6 +151,8 @@ std::vector<double> predict_marginal_curves(const StudentModel &model,
     const std::size_t num_anchors = model.num_anchors;
     if (feats.feature_names.size() != num_features)
         throw std::invalid_argument("student model expects a different feature count");
+    if (feats.values.size() != num_trajs * num_features)
+        throw std::invalid_argument("feature table size does not match num_trajs * num_features");
 
     std::vector<double> marginal_curves(num_trajs * num_anchors, 0.0);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {
@@ -166,6 +183,9 @@ std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
     const std::size_t num_presets = model.num_presets;
     if (num_features + 2 != model.s2_in_dim)
         throw std::invalid_argument("student model expects a different feature count");
+    if (feats.values.size() != num_trajs * num_features || lengths.size() != num_trajs ||
+        budgets.size() != num_trajs)
+        throw std::invalid_argument("predict_selector_weights: mismatched input sizes");
 
     std::vector<SelectorWeights> weights_out(num_trajs);
     core::parallel_for(num_trajs, [&](std::size_t traj_idx) {

@@ -8,7 +8,7 @@
 
 namespace filters {
 
-void create_segment(std::vector<geolife::Segment> &segments, geolife::Segment &current) {
+void flush_segment(std::vector<geolife::Segment> &segments, geolife::Segment &current) {
     if (!current.empty()) {
         segments.push_back(std::move(current));
     }
@@ -17,9 +17,9 @@ void create_segment(std::vector<geolife::Segment> &segments, geolife::Segment &c
 
 namespace {
 // Runs a per-segment split filter on every segment and flattens the results.
-template <typename filter_type, typename... Args>
+template <typename FilterType, typename... Args>
 std::vector<geolife::Segment> split_each(const std::vector<geolife::Segment> &segments,
-                                         filter_type filter, const Args &...args) {
+                                         FilterType filter, const Args &...args) {
     std::vector<geolife::Segment> result;
     for (const auto &segment : segments) {
         for (auto &part : filter(segment, args...)) {

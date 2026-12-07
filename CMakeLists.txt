@@ -17,5 +17,16 @@ find_package(nlohmann_json REQUIRED QUIET)
 
 enable_testing()
 
+set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
+
+include(FetchContent)
+FetchContent_Declare(
+    googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip
+    SYSTEM
+)
+FetchContent_MakeAvailable(googletest)
+include(GoogleTest)
+
 add_subdirectory(data_processing)
 add_subdirectory(engine)

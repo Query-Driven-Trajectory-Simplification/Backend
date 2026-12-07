@@ -1,4 +1,3 @@
-
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/selection/bottom_up.hpp"
@@ -51,8 +50,8 @@ core::Simplification simplify_database(const core::TrajectoryDb &trajectories,
     });
 
     core::Simplification simplification;
-    for (auto &result : results) {
-        simplification.add_trajectory(std::move(result));
+    for (const auto &result : results) {
+        simplification.add_trajectory(result);
     }
 
     return simplification;

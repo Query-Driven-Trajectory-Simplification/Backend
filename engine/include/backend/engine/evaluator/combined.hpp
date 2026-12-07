@@ -15,9 +15,7 @@ struct NormalizedScores {
 
     double knn_recall_at_k = missing;
     double range_recall = missing;
-    double range_f1 = missing;
     double where_at_within_radius = missing;
-    double where_at_average_hit = missing;
     double join_f1 = missing;
 
     double knn = missing;
@@ -31,6 +29,6 @@ struct NormalizedScores {
 // NaN if an input is NaN or the floor is already 1
 double normalize(double score, double floor);
 
-NormalizedScores normalize_scores(const Scoretable &scores, const Scoretable &floor);
+NormalizedScores normalize_scores(const ScoreTable &scores, const ScoreTable &floor);
 
 } // namespace evaluator

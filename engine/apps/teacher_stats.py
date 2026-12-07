@@ -1,7 +1,7 @@
 """Summarises a teacher_eval run: python3 teacher_stats.py <out dir> [summary.md]
 
 Per share: means and SDs over seeds, paired J4 differences with t intervals, the gate against
-the best cheap baseline, the loop and trade gains, each step's gain in J_T (training) against J4
+the best cheap baseline, the loop and refine gains, each step's gain in J_T (training) against J4
 (test), and the held-out join at join.eps_m and at every threshold in thresholds.csv
 (teacher_eval --eval-eps), with the thresholds the teacher trained on marked.
 """
@@ -28,7 +28,7 @@ def num(v):
     try:
         x = float(v)
         return x if math.isfinite(x) else None
-    except ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -57,18 +57,14 @@ def fmt(p):
 
 
 def main():
+    if len(sys.argv) < 2:
+        sys.exit("usage: python3 teacher_stats.py <out dir> [summary.md]")
     run = Path(sys.argv[1])
-    reader = csv.DictReader(open(run / "results.csv"))
-    columns = set(reader.fieldnames or [])
-    rows = list(reader)
+    with open(run / "results.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
     # scores[share][arm][metric][seed] = value, one entry per number in results.csv
     scores = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     for r in rows:
-        # Runs from before clustering became a diagnostic have no J4 column: derive it
-        if num(r.get("J4", "")) is None:
-            parts = [num(r.get(c, "")) for c in ["norm_knn", "norm_range", "norm_where_at", "norm_join"]]
-            parts = [x for x in parts if x is not None]
-            r["J4"] = str(statistics.fmean(parts)) if parts else ""
         for m in METRICS + EXTRA:
             v = num(r.get(m, ""))
             if v is not None:
@@ -77,17 +73,15 @@ def main():
     thresholds = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     trained = set()
     if (run / "thresholds.csv").exists():
-        for r in csv.DictReader(open(run / "thresholds.csv")):
-            kind = r.get("join", "HeldOut")
-            if kind != "HeldOut":
-                continue
-            v = num(r["norm_join"])
-            if v is None:
-                continue
-            eps = float(r["eps_m"])
-            thresholds[r["share"]][r["arm"]][eps][int(r["seed"])] = v
-            if r.get("teacher_threshold") == "1":
-                trained.add(eps)
+        with open(run / "thresholds.csv", newline="") as f:
+            for r in csv.DictReader(f):
+                v = num(r.get("norm_join", ""))
+                if v is None:
+                    continue
+                eps = float(r["eps_m"])
+                thresholds[r["share"]][r["arm"]][eps][int(r["seed"])] = v
+                if r.get("teacher_threshold") == "1":
+                    trained.add(eps)
     out = []
     for share in sorted(scores, key=float):
         arms = scores[share]  # arms[arm][metric][seed]
@@ -148,7 +142,7 @@ def main():
             out.append("")
     text = "\n".join(out)
     if len(sys.argv) > 2:
-        open(sys.argv[2], "w").write("# Teacher summary\n\n" + text + "\n")
+        Path(sys.argv[2]).write_text("# Teacher summary\n\n" + text + "\n")
     print(text)
 
 

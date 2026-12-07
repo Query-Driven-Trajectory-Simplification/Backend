@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 import torch.nn as nn
 
+HIDDEN = 64
 DROPOUT = 0.05
+LEARNING_RATE = 2e-3
+MIN_LEARNING_RATE = 1e-4  # where the cosine schedule ends
+WEIGHT_DECAY = 1e-4
 
 
 def standardize(features: np.ndarray):

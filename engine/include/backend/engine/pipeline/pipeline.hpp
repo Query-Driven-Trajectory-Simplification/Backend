@@ -6,4 +6,4 @@ namespace pipeline {
 
 void run(const Config &config);
 
-}
+} // namespace pipeline

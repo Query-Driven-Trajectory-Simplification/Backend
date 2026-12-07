@@ -13,7 +13,7 @@ namespace pipeline {
 // Scores simplifications against the endpoints-only floor, prints and optionally exports them
 class Scorer {
   public:
-    // workloads must outlive the scorer
+    // database, workloads, and config must outlive the scorer.
     Scorer(const core::TrajectoryDb &database, const TestWorkloads &workloads,
            const Config &config);
 
@@ -24,7 +24,7 @@ class Scorer {
     const core::TrajectoryDb &m_database;
     evaluator::Workloads m_workloads;
     const Config &m_config;
-    evaluator::Scoretable m_floor;
+    evaluator::ScoreTable m_floor;
 };
 
 void print_size(std::string_view name, const core::TrajectoryDb &trajectories);

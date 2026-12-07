@@ -59,12 +59,8 @@ bool decide(std::span<const double> px, std::span<const double> py, std::span<co
         return false;
     const double eps2 =
         std::nextafter(eps * eps * (1.0 + 1e-12), std::numeric_limits<double>::infinity());
-    const auto d2 = [](double ax, double ay, double bx, double by) {
-        const double dx = ax - bx, dy = ay - by;
-        return dx * dx + dy * dy;
-    };
-    if (d2(px[0], py[0], qx[0], qy[0]) > eps2 ||
-        d2(px[n - 1], py[n - 1], qx[m - 1], qy[m - 1]) > eps2)
+    if (squared_point_dist(px[0], py[0], qx[0], qy[0]) > eps2 ||
+        squared_point_dist(px[n - 1], py[n - 1], qx[m - 1], qy[m - 1]) > eps2)
         return false;
     // A single point against a polyline: every vertex must be within eps
     if (n == 1 || m == 1) {
@@ -73,7 +69,7 @@ bool decide(std::span<const double> px, std::span<const double> py, std::span<co
         const double cx = n == 1 ? px[0] : qx[0];
         const double cy = n == 1 ? py[0] : qy[0];
         for (std::size_t k = 0; k < ax.size(); ++k)
-            if (d2(ax[k], ay[k], cx, cy) > eps2)
+            if (squared_point_dist(ax[k], ay[k], cx, cy) > eps2)
                 return false;
         return true;
     }
@@ -104,12 +100,8 @@ bool decide(std::span<const double> px, std::span<const double> py, std::span<co
         std::size_t next_first = segs_q, next_last = 0;
         bool any = false;
         std::size_t j = bottom.empty() ? first : 0;
-        if (j >= segs_q) {
-            if (!bottom.empty())
-                j = 0;
-            else
-                return false;
-        }
+        if (j >= segs_q)
+            return false;
         Interval below = bottom;
         for (; j < segs_q; ++j) {
             const bool has_left = j >= first && j <= last && !s.cur[j].empty();

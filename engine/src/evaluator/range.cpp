@@ -10,7 +10,7 @@
 
 namespace evaluator {
 
-RangeEvaluation evaluate_range(const core::TrajectoryDb &compressed,
+RangeEvaluation evaluate_range(const core::TrajectoryDb &simplified,
                                std::span<const query::RangeQuery> queries) {
     RangeEvaluation result;
     result.answers.resize(queries.size());
@@ -19,19 +19,19 @@ RangeEvaluation evaluate_range(const core::TrajectoryDb &compressed,
     std::vector<double> recalls(queries.size()), f1s(queries.size());
     core::parallel_for(queries.size(), [&](std::size_t i) {
         const auto &range_query = queries[i];
-        std::vector<std::size_t> simplified;
+        std::vector<std::size_t> matched;
         for (const auto index : range_query.reference) {
-            if (index >= compressed.size())
+            if (index >= simplified.size())
                 throw std::invalid_argument("range: reference trajectory out of bounds");
-            if (query::intersects(compressed.trajectory(index), range_query.box))
-                simplified.push_back(index);
+            if (query::intersects(simplified.trajectory(index), range_query.box))
+                matched.push_back(index);
         }
         auto &answer = result.answers[i];
-        answer.reserve(simplified.size());
-        for (const auto index : simplified)
-            answer.push_back(compressed.trajectory(index).trajectory_id);
-        recalls[i] = range::recall(range_query.reference, simplified);
-        f1s[i] = range::f1(range_query.reference, simplified);
+        answer.reserve(matched.size());
+        for (const auto index : matched)
+            answer.push_back(simplified.trajectory(index).trajectory_id);
+        recalls[i] = range::recall(range_query.reference, matched);
+        f1s[i] = range::f1(range_query.reference, matched);
     });
     for (const double recall : recalls) {
         if (!std::isnan(recall)) {
@@ -63,7 +63,7 @@ double recall(const std::vector<std::size_t> &original,
     if (original.empty())
         return std::numeric_limits<double>::quiet_NaN();
 
-    // Both come from query::range, so they are sorted
+    // original is required to be sorted.
     std::size_t hits = 0;
     for (const std::size_t i : simplified)
         hits += std::ranges::binary_search(original, i);

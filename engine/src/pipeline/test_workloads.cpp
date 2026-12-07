@@ -17,7 +17,7 @@ query::KnnWorkload make_knn(const core::TrajectoryDb &database, const core::Traj
 query::WhereAtWorkload make_where_at(const core::TrajectoryDb &database, const Config &config) {
     auto where_at = query::generate_where_at_queries(database, config.where_at, config.seed);
     std::cout << "where-at: " << where_at.queries.size() << " probes, "
-              << where_at.skipped_trajectories << " trips without eligible time\n";
+              << where_at.skipped_trajectories << " trajectories without eligible time\n";
     return where_at;
 }
 

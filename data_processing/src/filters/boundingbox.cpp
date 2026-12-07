@@ -16,12 +16,12 @@ std::vector<geolife::Segment> split_by_bbox(const geolife::Segment &segment,
         }
         // Short excursions are dropped and the segment continues, longer ones end it.
         if (points_outside > kMaxPointsOutside) {
-            create_segment(bounded_segments, current);
+            flush_segment(bounded_segments, current);
         }
         points_outside = 0;
         current.push_back(point);
     }
-    create_segment(bounded_segments, current);
+    flush_segment(bounded_segments, current);
 
     return bounded_segments;
 }

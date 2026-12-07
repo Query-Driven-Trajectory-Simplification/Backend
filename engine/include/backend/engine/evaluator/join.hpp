@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <utility>
 #include <vector>
 
 namespace evaluator {
@@ -14,20 +13,14 @@ namespace evaluator {
 // Averages over queries, so every query weighs the same however many partners it has.
 // Precision skips queries with an empty simplified result, recall those with an empty reference,
 // F1 those where both are empty. NaN if no query counts.
-// The micro scores pool all pairs instead, a diagnostic that busy routes dominate.
+// micro_f1 pools all pairs instead, a diagnostic that busy routes dominate.
 struct JoinScores {
     double f1 = std::numeric_limits<double>::quiet_NaN();
     double precision = std::numeric_limits<double>::quiet_NaN();
     double recall = std::numeric_limits<double>::quiet_NaN();
     double micro_f1 = std::numeric_limits<double>::quiet_NaN();
-    double micro_precision = std::numeric_limits<double>::quiet_NaN();
-    double micro_recall = std::numeric_limits<double>::quiet_NaN();
-    double eps_m = std::numeric_limits<double>::quiet_NaN();
     std::size_t query_count = 0;
-    std::size_t candidate_pairs = 0;
-    std::size_t reference_pairs = 0;
     std::size_t predicted_pairs = 0;
-    std::size_t true_positive_pairs = 0;
 };
 
 struct JoinPair {
@@ -40,11 +33,8 @@ struct JoinEvaluation {
     std::vector<JoinPair> pairs;
 };
 
-// Optionally returns matching (query index, database index) pairs.
-JoinEvaluation run_join(const core::TrajectoryDb &compressed, const query::JoinWorkload &workload,
-                        std::vector<std::pair<std::size_t, std::size_t>> *matched_pairs = nullptr);
+JoinEvaluation run_join(const core::TrajectoryDb &simplified, const query::JoinWorkload &workload);
 
-JoinScores evaluate_join(const core::TrajectoryDb &compressed, const query::JoinWorkload &workload,
-                         std::vector<std::pair<std::size_t, std::size_t>> *matched_pairs = nullptr);
+JoinScores evaluate_join(const core::TrajectoryDb &simplified, const query::JoinWorkload &workload);
 
 } // namespace evaluator

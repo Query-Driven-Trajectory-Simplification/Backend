@@ -5,9 +5,9 @@
 
 namespace core {
 
-// This is hardcoded for the geolife dataset
-inline constexpr double origin_lat = 39.95;
-inline constexpr double origin_lon = 116.35;
+// Hardcoded origin for the GeoLife dataset.
+inline constexpr double kOriginLat = 39.95;
+inline constexpr double kOriginLon = 116.35;
 
 namespace detail {
 
@@ -52,18 +52,18 @@ consteval ProjectionCoeffs make_wgs84_coeffs(double lat_deg) noexcept {
     };
 }
 
-inline constexpr ProjectionCoeffs coeffs = make_wgs84_coeffs(origin_lat);
+inline constexpr ProjectionCoeffs kCoeffs = make_wgs84_coeffs(kOriginLat);
 
 } // namespace detail
 
-constexpr core::LocalPoint to_local_metres(double lat, double lon) noexcept {
-    const double dlat = lat - origin_lat;
-    const double dlon = lon - origin_lon;
+constexpr LocalPoint to_local_metres(double lat, double lon) noexcept {
+    const double dlat = lat - kOriginLat;
+    const double dlon = lon - kOriginLon;
 
     return {
-        .x = dlon * (detail::coeffs.lon1 + detail::coeffs.lon_lat_cross * dlat),
-        .y = dlat * (detail::coeffs.lat1 + detail::coeffs.lat2 * dlat) +
-             detail::coeffs.lon2 * (dlon * dlon),
+        .x = dlon * (detail::kCoeffs.lon1 + detail::kCoeffs.lon_lat_cross * dlat),
+        .y = dlat * (detail::kCoeffs.lat1 + detail::kCoeffs.lat2 * dlat) +
+             detail::kCoeffs.lon2 * (dlon * dlon),
     };
 }
 
@@ -73,14 +73,14 @@ struct LatLon {
 };
 
 constexpr LatLon to_lat_lon(double x, double y) noexcept {
-    double dlat = y / detail::coeffs.lat1;
-    double dlon = x / detail::coeffs.lon1;
+    double dlat = y / detail::kCoeffs.lat1;
+    double dlon = x / detail::kCoeffs.lon1;
     for (int i = 0; i < 5; ++i) {
-        dlon = x / (detail::coeffs.lon1 + detail::coeffs.lon_lat_cross * dlat);
-        dlat = (y - detail::coeffs.lon2 * (dlon * dlon)) /
-               (detail::coeffs.lat1 + detail::coeffs.lat2 * dlat);
+        dlon = x / (detail::kCoeffs.lon1 + detail::kCoeffs.lon_lat_cross * dlat);
+        dlat = (y - detail::kCoeffs.lon2 * (dlon * dlon)) /
+               (detail::kCoeffs.lat1 + detail::kCoeffs.lat2 * dlat);
     }
-    return {.lat = origin_lat + dlat, .lon = origin_lon + dlon};
+    return {.lat = kOriginLat + dlat, .lon = kOriginLon + dlon};
 }
 
 } // namespace core
