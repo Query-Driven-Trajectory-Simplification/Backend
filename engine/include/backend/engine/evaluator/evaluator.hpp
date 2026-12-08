@@ -3,7 +3,7 @@
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/evaluator/join.hpp"
 #include "backend/engine/evaluator/knn.hpp"
-#include "backend/engine/evaluator/where_at.hpp"
+#include "backend/engine/evaluator/where.hpp"
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
@@ -18,7 +18,7 @@ namespace evaluator {
 // A missing workload leaves its scores NaN. Workloads must outlive the evaluator.
 struct Workloads {
     const query::KnnWorkload *knn = nullptr; // a pointer, as it also carries k and the query db
-    std::span<const query::WhereAtQuery> where_at = {};
+    std::span<const query::WhereQuery> where = {};
     std::span<const query::RangeQuery> range = {};
     const query::JoinWorkload *join = nullptr; // a pointer, as it also carries eps and the queries
     // Extra thresholds, averaged into the reported join score
@@ -29,7 +29,7 @@ struct Workloads {
 struct ScoreTable {
     KnnScores knn;
     double range_recall = std::numeric_limits<double>::quiet_NaN();
-    WhereAtScores where_at;
+    WhereScores where;
     JoinScores join;
     double range_f1 = std::numeric_limits<double>::quiet_NaN();
     std::vector<JoinScores> join_grid; // in Workloads::join_grid order
@@ -45,7 +45,7 @@ struct EvaluationResult {
 class Evaluator {
   public:
     Evaluator(const core::TrajectoryDb &original, const core::TrajectoryDb &simplified,
-              Workloads workloads = {}, WhereAtScoringConfig where_at_config = {});
+              Workloads workloads = {}, WhereScoringConfig where_config = {});
 
     EvaluationResult evaluate() const;
 
@@ -53,13 +53,13 @@ class Evaluator {
     KnnScores get_knn_scores() const;
     double get_range_recall() const;
     double get_range_f1() const;
-    WhereAtScores get_where_at_scores() const;
+    WhereScores get_where_scores() const;
     JoinScores get_join_scores() const;
 
   private:
     const core::TrajectoryDb &m_simplified;
     Workloads m_workloads;
-    WhereAtScoringConfig m_where_at_config;
+    WhereScoringConfig m_where_config;
 };
 
 } // namespace evaluator

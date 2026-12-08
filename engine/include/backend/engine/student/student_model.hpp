@@ -53,7 +53,7 @@ StudentModel load_model(const std::filesystem::path &path);
 std::vector<double> predict_marginal_curves(const StudentModel &model,
                                             const TrajectoryFeatureTable &feats);
 
-// Stage 2 MLP: per-trajectory (w_geo, w_wa, w_rng), a log-space mixture of the presets
+// Stage 2 MLP: per-trajectory (w_geo, w_where, w_rng), a log-space mixture of the presets
 std::vector<SelectorWeights> predict_selector_weights(const StudentModel &model,
                                                       const TrajectoryFeatureTable &feats,
                                                       std::span<const std::size_t> lengths,

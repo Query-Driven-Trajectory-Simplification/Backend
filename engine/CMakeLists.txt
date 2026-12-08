@@ -23,7 +23,7 @@ add_library(engine
     src/split/split.cpp
     src/allocation/budget_allocator.cpp
     src/allocation/size_proportional.cpp
-    src/query/where_at_query.cpp
+    src/query/where_query.cpp
     src/core/interpolation.cpp
     src/core/simplification.cpp
     src/evaluator/evaluator.cpp
@@ -31,7 +31,7 @@ add_library(engine
     src/query/knn.cpp
     src/query/frechet_helper.cpp
     src/query/continuous_frechet.cpp
-    src/evaluator/where_at.cpp
+    src/evaluator/where.cpp
     src/query/range_query.cpp
     src/evaluator/range.cpp
     src/query/join.cpp
@@ -92,7 +92,7 @@ add_executable(engine_tests
     tests/query/join_test.cpp
     tests/query/knn_test.cpp
     tests/query/range_test.cpp
-    tests/query/where_at_test.cpp
+    tests/query/where_test.cpp
     tests/selection/bottom_up_test.cpp
     tests/selection/rdp_test.cpp
     tests/selection/sed_test.cpp

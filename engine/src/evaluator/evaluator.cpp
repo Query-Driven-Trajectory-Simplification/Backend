@@ -9,8 +9,8 @@
 namespace evaluator {
 
 Evaluator::Evaluator(const core::TrajectoryDb &original, const core::TrajectoryDb &simplified,
-                     Workloads workloads, WhereAtScoringConfig where_at_config)
-    : m_simplified(simplified), m_workloads(workloads), m_where_at_config(where_at_config) {
+                     Workloads workloads, WhereScoringConfig where_config)
+    : m_simplified(simplified), m_workloads(workloads), m_where_config(where_config) {
     if (original.size() != simplified.size())
         throw std::invalid_argument(
             "Evaluator: original and simplified hold different trajectories");
@@ -31,7 +31,7 @@ EvaluationResult Evaluator::evaluate() const {
 
     return {.scores = {.knn = knn.scores,
                        .range_recall = range.recall,
-                       .where_at = get_where_at_scores(),
+                       .where = get_where_scores(),
                        .join = join.scores,
                        .range_f1 = range.f1,
                        .join_grid = std::move(join_grid)},
@@ -52,8 +52,8 @@ double Evaluator::get_range_f1() const {
     return evaluate_range(m_simplified, m_workloads.range).f1;
 }
 
-WhereAtScores Evaluator::get_where_at_scores() const {
-    return evaluate_where_at(m_simplified, m_workloads.where_at, m_where_at_config);
+WhereScores Evaluator::get_where_scores() const {
+    return evaluate_where(m_simplified, m_workloads.where, m_where_config);
 }
 
 JoinScores Evaluator::get_join_scores() const {

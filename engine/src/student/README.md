@@ -14,7 +14,7 @@ per-trajectory choice of points.
    At inference time, binary search (`water_filling.cpp`) finds the single price that hits any
    target budget exactly, including unseen shares.
 2. **Points (Stage 2 + selector).** A selector (`point_selection/pool_selector.cpp`) inserts points greedily
-   on a candidate pool by `w_geo * shape + w_wa * where-at + w_rng * range`, then polishes knots.
+   on a candidate pool by `w_geo * shape + w_where * where + w_rng * range`, then polishes knots.
    An MLP picks the weights per trajectory as a mixture of presets. Picking a single preset, or
    adding RDP and SED as choices next to the presets, scored lower on the pseudo split.
 
@@ -40,11 +40,11 @@ own and compared with the teacher run there. Train and test databases have the s
 density, which matters because kNN with fixed k and the database features depend on density.
 
 Knobs:
-- presets: a factor-4 log grid of `w_geo` and `w_rng` with `w_wa = 1`, fixed in advance;
+- presets: a factor-4 log grid of `w_geo` and `w_rng` with `w_where = 1`, fixed in advance;
 - the fixed-weight baseline: the preset with the highest total label score, chosen from labels;
-- `student.rb_passes` (2): the selector's knot-polish passes; its where-at probes per trajectory
-  follow `where_at.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
-  nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where-at at 1 to 2 %;
+- `student.rb_passes` (2): the selector's knot-polish passes; its where probes per trajectory
+  follow `where.probes_per_trajectory` (128), in labels and inference alike. 4 passes gained
+  nothing on pseudo split 1001; 128 probes against 64 gained +0.004 to +0.006 where score at 1 to 2 %;
 - Stage 1 training settings, the 15 features, and the pool and sampler constants: set during
   development on pseudo split 1001. The selector's shape term is the mean plus max perpendicular
   error normalized by `max_tolerance_m`. It stays linear in the deviation: on pseudo split 1001,
@@ -90,7 +90,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `engine/src/student/features.cpp` | The 15 features |
 | `engine/src/student/candidate_pool.cpp` | The pool the selector chooses from |
 | `engine/src/student/point_selection/pool_selector.cpp` | The selector: `SelectionState`, greedy insertion, knot polish, `select_on_pool` |
-| `engine/src/student/point_selection/prepared_pool.cpp` | `PoolScoringInputs` and `prepare_pool`: arc lengths, where-at probes and the range coverage model |
+| `engine/src/student/point_selection/prepared_pool.cpp` | `PoolScoringInputs` and `prepare_pool`: arc lengths, where probes and the range coverage model |
 | `engine/src/student/point_selection/segment_scores.cpp` | `SegmentScores` of the segment between two knots (`detail`, internal) |
 | `engine/src/student/point_selection/point_selection.cpp` | The selector applied to every trajectory (`select_points`) |
 | `engine/src/student/student_model.cpp` | Model file loading and Stage 1 / Stage 2 MLP inference (`predict_marginal_curves`, `predict_selector_weights`) |

@@ -47,8 +47,8 @@ TEST_F(Config, MissingKeysKeepDefaults) {
     EXPECT_EQ(config.algorithms, defaults.algorithms);
     EXPECT_EQ(config.knn.k, defaults.knn.k);
     EXPECT_EQ(config.range.query_count, defaults.range.query_count);
-    EXPECT_EQ(config.where_at.probes_per_trajectory, defaults.where_at.probes_per_trajectory);
-    EXPECT_DOUBLE_EQ(config.where_at_scoring.hit_radius_m, defaults.where_at_scoring.hit_radius_m);
+    EXPECT_EQ(config.where.probes_per_trajectory, defaults.where.probes_per_trajectory);
+    EXPECT_DOUBLE_EQ(config.where_scoring.hit_radius_m, defaults.where_scoring.hit_radius_m);
     EXPECT_EQ(config.join.query_count, defaults.join.query_count);
     EXPECT_DOUBLE_EQ(config.join.eps_m, defaults.join.eps_m);
 }
@@ -77,8 +77,8 @@ TEST_F(Config, ReadsTopLevelAndNestedKeys) {
         "algorithms": ["SED"],
         "knn": {"k": 3, "query_count": 0},
         "range": {"query_count": 10, "box_size_m": 500, "window_seconds": 3600},
-        "where_at": {"probes_per_trajectory": 16, "max_gap_seconds": 30},
-        "where_at_scoring": {"hit_radius_m": 50, "max_tolerance_m": 300}
+        "where": {"probes_per_trajectory": 16, "max_gap_seconds": 30},
+        "where_scoring": {"hit_radius_m": 50, "max_tolerance_m": 300}
     })"));
     EXPECT_EQ(config.split.type, split::SplitType::Time);
     EXPECT_DOUBLE_EQ(config.split.query_percentage, 0.3);
@@ -90,12 +90,12 @@ TEST_F(Config, ReadsTopLevelAndNestedKeys) {
     EXPECT_EQ(config.range.query_count, 10);
     EXPECT_DOUBLE_EQ(config.range.box_size_m, 500);
     EXPECT_EQ(config.range.window_seconds, 3600);
-    EXPECT_EQ(config.where_at.probes_per_trajectory, 16);
-    EXPECT_DOUBLE_EQ(config.where_at.max_gap_seconds, 30);
-    EXPECT_DOUBLE_EQ(config.where_at_scoring.hit_radius_m, 50);
-    EXPECT_DOUBLE_EQ(config.where_at_scoring.min_tolerance_m,
-                     evaluator::WhereAtScoringConfig{}.min_tolerance_m);
-    EXPECT_DOUBLE_EQ(config.where_at_scoring.max_tolerance_m, 300);
+    EXPECT_EQ(config.where.probes_per_trajectory, 16);
+    EXPECT_DOUBLE_EQ(config.where.max_gap_seconds, 30);
+    EXPECT_DOUBLE_EQ(config.where_scoring.hit_radius_m, 50);
+    EXPECT_DOUBLE_EQ(config.where_scoring.min_tolerance_m,
+                     evaluator::WhereScoringConfig{}.min_tolerance_m);
+    EXPECT_DOUBLE_EQ(config.where_scoring.max_tolerance_m, 300);
 }
 
 TEST_F(Config, RejectsMissingDataPathAndWrongTypes) {
@@ -144,7 +144,7 @@ TEST_F(Config, RejectsUnknownKeysAndNestedSeeds) {
     EXPECT_THROW(
         pipeline::load_config(write_config("unknown_key.json", R"({"data_path": "d", "sead": 7})")),
         std::invalid_argument);
-    for (const auto &section : {"split", "knn", "range", "where_at", "join"}) {
+    for (const auto &section : {"split", "knn", "range", "where", "join"}) {
         const auto contents =
             std::string(R"({"data_path": "d", ")") + section + R"(": {"seed": 7}})";
         EXPECT_THROW(pipeline::load_config(write_config("nested_seed.json", contents)),
@@ -228,14 +228,13 @@ TEST_F(Config, RejectsEmptyAllocationAlphas) {
                  std::invalid_argument);
 }
 
-TEST_F(Config, RejectsInvalidWhereAtScoring) {
+TEST_F(Config, RejectsInvalidWhereScoring) {
     for (const char *scoring : {R"({"min_tolerance_m": 500.0, "max_tolerance_m": 25.0})",
                                 R"({"hit_radius_m": 0.0})", R"({"min_tolerance_m": -1.0})"})
-        EXPECT_THROW(
-            pipeline::load_config(write_config(
-                "where_at_scoring_bad.json",
-                std::string(R"({"data_path": "d", "where_at_scoring": )") + scoring + "}")),
-            std::invalid_argument);
+        EXPECT_THROW(pipeline::load_config(write_config(
+                         "where_scoring_bad.json",
+                         std::string(R"({"data_path": "d", "where_scoring": )") + scoring + "}")),
+                     std::invalid_argument);
 }
 
 TEST_F(Config, TeacherIsOffByDefault) {
@@ -312,7 +311,7 @@ TEST_F(Config, ReadsAndValidatesStudentSection) {
     EXPECT_EQ(def.student.train_shares, (std::vector<double>{0.0025, 0.01, 0.02}));
 
     const auto ok = pipeline::load_config(write_config(
-        "student_ok.json", R"({"data_path": "d", "where_at": {"probes_per_trajectory": 32},
+        "student_ok.json", R"({"data_path": "d", "where": {"probes_per_trajectory": 32},
             "student": {"rb_passes": 1, "train_shares": [0.01, 0.02]}})"));
     EXPECT_EQ(pipeline::student_selector_shape(ok).rb_passes, 1);
     EXPECT_EQ(pipeline::student_selector_shape(ok).probes, 32u);

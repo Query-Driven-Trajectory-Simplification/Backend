@@ -65,27 +65,25 @@ void parse_range_config(Config &config, const json &range) {
         range.value("attempts_per_query", config.range.attempts_per_query);
 }
 
-void parse_where_at_config(Config &config, const json &where_at) {
-    validate_keys(where_at, {"probes_per_trajectory", "max_gap_seconds"}, "where_at");
-    config.where_at.probes_per_trajectory =
-        where_at.value("probes_per_trajectory", config.where_at.probes_per_trajectory);
-    config.where_at.max_gap_seconds =
-        where_at.value("max_gap_seconds", config.where_at.max_gap_seconds);
+void parse_where_config(Config &config, const json &where) {
+    validate_keys(where, {"probes_per_trajectory", "max_gap_seconds"}, "where");
+    config.where.probes_per_trajectory =
+        where.value("probes_per_trajectory", config.where.probes_per_trajectory);
+    config.where.max_gap_seconds = where.value("max_gap_seconds", config.where.max_gap_seconds);
 }
 
-void parse_where_at_scoring_config(Config &config, const json &scoring) {
-    validate_keys(scoring, {"hit_radius_m", "min_tolerance_m", "max_tolerance_m"},
-                  "where_at_scoring");
-    config.where_at_scoring.hit_radius_m =
-        scoring.value("hit_radius_m", config.where_at_scoring.hit_radius_m);
-    config.where_at_scoring.min_tolerance_m =
-        scoring.value("min_tolerance_m", config.where_at_scoring.min_tolerance_m);
-    config.where_at_scoring.max_tolerance_m =
-        scoring.value("max_tolerance_m", config.where_at_scoring.max_tolerance_m);
-    const auto &s = config.where_at_scoring;
+void parse_where_scoring_config(Config &config, const json &scoring) {
+    validate_keys(scoring, {"hit_radius_m", "min_tolerance_m", "max_tolerance_m"}, "where_scoring");
+    config.where_scoring.hit_radius_m =
+        scoring.value("hit_radius_m", config.where_scoring.hit_radius_m);
+    config.where_scoring.min_tolerance_m =
+        scoring.value("min_tolerance_m", config.where_scoring.min_tolerance_m);
+    config.where_scoring.max_tolerance_m =
+        scoring.value("max_tolerance_m", config.where_scoring.max_tolerance_m);
+    const auto &s = config.where_scoring;
     if (!(s.hit_radius_m > 0.0) || !std::isfinite(s.hit_radius_m) || !(s.min_tolerance_m >= 0.0) ||
         !std::isfinite(s.max_tolerance_m) || !(s.min_tolerance_m < s.max_tolerance_m))
-        throw std::invalid_argument("config: where_at_scoring needs a finite positive hit radius "
+        throw std::invalid_argument("config: where_scoring needs a finite positive hit radius "
                                     "and 0 <= min_tolerance_m < max_tolerance_m");
 }
 
@@ -111,7 +109,7 @@ void parse_teacher_config(Config &config, const json &section) {
     if (section.contains("extra_join_eps_m"))
         t.extra_join_eps_m = section["extra_join_eps_m"].get<std::vector<double>>();
     if (section.contains("term_weights")) {
-        // kNN, range, where-at, join, then optionally shape and margin (default 0)
+        // kNN, range, where, join, then optionally shape and margin (default 0)
         const auto weights = section["term_weights"].get<std::vector<double>>();
         if (weights.size() < 4 || weights.size() > teacher::kTermCount)
             throw std::invalid_argument("config: teacher.term_weights takes 4 to 6 weights");
@@ -150,8 +148,8 @@ void parse_student_config(Config &config, const json &section) {
 Config parse_config(const json &data) {
     validate_keys(data,
                   {"data_path", "export_results", "export_dir", "seed", "budget_shares",
-                   "allocation_alphas", "algorithms", "split", "knn", "range", "where_at",
-                   "where_at_scoring", "join", "teacher", "student"},
+                   "allocation_alphas", "algorithms", "split", "knn", "range", "where",
+                   "where_scoring", "join", "teacher", "student"},
                   "root");
     Config config;
 
@@ -182,8 +180,8 @@ Config parse_config(const json &data) {
     parse_split_config(config, data.value("split", json::object()));
     parse_knn_config(config, data.value("knn", json::object()));
     parse_range_config(config, data.value("range", json::object()));
-    parse_where_at_config(config, data.value("where_at", json::object()));
-    parse_where_at_scoring_config(config, data.value("where_at_scoring", json::object()));
+    parse_where_config(config, data.value("where", json::object()));
+    parse_where_scoring_config(config, data.value("where_scoring", json::object()));
     parse_join_config(config, data.value("join", json::object()));
     parse_teacher_config(config, data.value("teacher", json::object()));
     parse_student_config(config, data.value("student", json::object()));
@@ -245,22 +243,22 @@ teacher::WorkloadConfig teacher_workload_config(const Config &config) {
             .join_eps_m = config.join.eps_m,
             .extra_join_eps_m = teacher_extra_join_eps_m(config),
             .range = range,
-            .where_at = config.where_at};
+            .where = config.where};
 }
 
 teacher::ObjectiveConfig teacher_objective_config(const Config &config) {
-    return {.min_tolerance_m = config.where_at_scoring.min_tolerance_m,
-            .max_tolerance_m = config.where_at_scoring.max_tolerance_m,
-            .min_shape_m = config.where_at_scoring.min_tolerance_m,
-            .max_shape_m = config.where_at_scoring.max_tolerance_m,
+    return {.min_tolerance_m = config.where_scoring.min_tolerance_m,
+            .max_tolerance_m = config.where_scoring.max_tolerance_m,
+            .min_shape_m = config.where_scoring.min_tolerance_m,
+            .max_shape_m = config.where_scoring.max_tolerance_m,
             .term_weights = config.teacher.term_weights};
 }
 
 student::SelectorShape student_selector_shape(const Config &config) {
-    return {.min_tolerance_m = config.where_at_scoring.min_tolerance_m,
-            .max_tolerance_m = config.where_at_scoring.max_tolerance_m,
-            .max_gap_seconds = config.where_at.max_gap_seconds,
-            .probes = config.where_at.probes_per_trajectory,
+    return {.min_tolerance_m = config.where_scoring.min_tolerance_m,
+            .max_tolerance_m = config.where_scoring.max_tolerance_m,
+            .max_gap_seconds = config.where.max_gap_seconds,
+            .probes = config.where.probes_per_trajectory,
             .rb_passes = config.student.rb_passes};
 }
 

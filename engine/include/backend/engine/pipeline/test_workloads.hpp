@@ -6,7 +6,7 @@
 #include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
-#include "backend/engine/query/where_at_query.hpp"
+#include "backend/engine/query/where_query.hpp"
 
 #include <vector>
 
@@ -15,7 +15,7 @@ namespace pipeline {
 // The held-out workloads, generated in declaration order. Not copyable: view() points into it
 struct TestWorkloads {
     query::KnnWorkload knn;
-    query::WhereAtWorkload where_at;
+    query::WhereWorkload where;
     query::RangeWorkload range;
     query::JoinWorkload join;
     std::vector<query::JoinWorkload> join_grid; // the join at config.join_score_eps_m

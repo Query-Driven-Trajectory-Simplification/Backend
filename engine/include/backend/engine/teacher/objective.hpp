@@ -65,18 +65,18 @@ DeviationProfile simplification_profile(const core::TrajectoryView &original,
                                         std::span<const double> arc, double min_shape_m,
                                         double max_shape_m);
 
-inline constexpr std::size_t kTermCount = 6; // kNN, range, where-at, join, shape, margin
+inline constexpr std::size_t kTermCount = 6; // kNN, range, where, join, shape, margin
 using TermWeights = std::array<double, kTermCount>;
 
 struct ObjectiveConfig {
-    double min_tolerance_m = 25.0; // where-at ramp, as in the evaluator
+    double min_tolerance_m = 25.0; // where ramp, as in the evaluator
     double max_tolerance_m = 500.0;
     double min_shape_m = 25.0; // shape ramp on each trajectory's deviation bound
     double max_shape_m = 500.0;
     TermWeights term_weights{1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
 };
 
-// 1 up to min, 0 from max, linear between: the where-at and shape scores
+// 1 up to min, 0 from max, linear between: the where and shape scores
 inline double ramp(double value, double min, double max) {
     return std::clamp((max - value) / (max - min), 0.0, 1.0);
 }
@@ -96,7 +96,7 @@ struct JoinLink {
 //   kNN       recall@k of the database kNN queries ranked on the compressed database. Value curves
 //             use a per-trajectory check instead: original neighbour within the query's cutoff
 //   range     macro F1 over nonempty reference boxes, like J4
-//   where-at  average-hit ramp over i's probes
+//   where  average-hit ramp over i's probes
 //   join      held-out macro F1 per threshold: each trajectory queries its partners as original
 //             against their compressed versions; each threshold normalised by its own floor, then
 //             averaged: J4's join grid mean
@@ -107,20 +107,20 @@ struct JoinLink {
 //             survive(rms_m)) against its boundary gap; for each join threshold boundary, pure
 //             L_inf survive(max_m). Needs workloads.ranked (add_ranked_neighbours). Off unless
 //             weighted
-// Where-at, shape, margin and the per-trajectory kNN add up over trajectories. Range, join and kNN
+// Where, shape, margin and the per-trajectory kNN add up over trajectories. Range, join and kNN
 // are tracked under one-at-a-time changes by RangeState, JoinState and KnnState
 class JoinState;
 
 class Objective {
   public:
-    enum Term : std::size_t { Knn, Range, WhereAt, Join, Shape, Margin, TermCount };
+    enum Term : std::size_t { Knn, Range, Where, Join, Shape, Margin, TermCount };
     using Terms = std::array<double, TermCount>;
 
     // Keeps references to db and workloads
     Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workloads,
               const ObjectiveConfig &config = {});
 
-    // i's scaled where-at, shape and margin, 0 with endpoints only
+    // i's scaled where, shape and margin, 0 with endpoints only
     double separable(std::size_t i, std::span<const std::size_t> kept) const;
     double separable(std::size_t i, const core::TrajectoryView &candidate) const;
     double separable(std::size_t i, const core::TrajectoryView &candidate,
@@ -196,9 +196,9 @@ class Objective {
     const TeacherWorkloads &workloads() const { return m_workloads; }
     const ObjectiveConfig &config() const { return m_config; }
     std::span<const RangeMembership> boxes(std::size_t i) const { return m_range[i]; }
-    // Where-at probes for trajectory i, sorted by timestamp t
+    // Where probes for trajectory i, sorted by timestamp t
     std::span<const Probe> probes(std::size_t i) const { return m_sorted_probes[i]; }
-    double where_at_weight() const { return m_where_at_weight; }
+    double where_weight() const { return m_where_weight; }
     // Cumulative arc lengths along original trajectory i (size == trajectory.size())
     std::span<const double> arc(std::size_t i) const { return m_arc[i]; }
 
@@ -243,8 +243,8 @@ class Objective {
     double m_knn_weight = 0;                               // 1 / (k * valid queries)
     std::vector<std::vector<RangeMembership>> m_range;
     std::size_t m_scored_boxes = 0;                  // boxes with a nonempty reference
-    std::vector<std::vector<Probe>> m_sorted_probes; // where-at probes per trajectory, sorted by t
-    double m_where_at_weight = 0;                    // 1 / trajectories with probes
+    std::vector<std::vector<Probe>> m_sorted_probes; // where probes per trajectory, sorted by t
+    double m_where_weight = 0;                       // 1 / trajectories with probes
     double m_shape_weight = 0;                       // 1 / trajectories
     std::vector<std::vector<double>> m_margins;      // per trajectory, one per kNN membership
     double m_margin_weight = 0;                      // 1 / kNN margin memberships

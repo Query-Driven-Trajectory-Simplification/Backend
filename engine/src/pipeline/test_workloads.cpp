@@ -14,11 +14,11 @@ query::KnnWorkload make_knn(const core::TrajectoryDb &database, const core::Traj
     return knn;
 }
 
-query::WhereAtWorkload make_where_at(const core::TrajectoryDb &database, const Config &config) {
-    auto where_at = query::generate_where_at_queries(database, config.where_at, config.seed);
-    std::cout << "where-at: " << where_at.queries.size() << " probes, "
-              << where_at.skipped_trajectories << " trajectories without eligible time\n";
-    return where_at;
+query::WhereWorkload make_where(const core::TrajectoryDb &database, const Config &config) {
+    auto where = query::generate_where_queries(database, config.where, config.seed);
+    std::cout << "where: " << where.queries.size() << " probes, " << where.skipped_trajectories
+              << " trajectories without eligible time\n";
+    return where;
 }
 
 query::RangeWorkload make_range(const core::TrajectoryDb &database, const Config &config) {
@@ -59,13 +59,13 @@ std::vector<query::JoinWorkload> make_join_grid(const core::TrajectoryDb &databa
 
 TestWorkloads::TestWorkloads(const core::TrajectoryDb &database, const core::TrajectoryDb &queries,
                              const Config &config)
-    : knn(make_knn(database, queries, config)), where_at(make_where_at(database, config)),
+    : knn(make_knn(database, queries, config)), where(make_where(database, config)),
       range(make_range(database, config)), join(make_join(database, queries, config)),
       join_grid(make_join_grid(database, queries, config)) {}
 
 evaluator::Workloads TestWorkloads::view() const {
     return {.knn = &knn,
-            .where_at = where_at.queries,
+            .where = where.queries,
             .range = range.queries,
             .join = &join,
             .join_grid = join_grid};

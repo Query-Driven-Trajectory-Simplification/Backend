@@ -879,10 +879,10 @@ Teacher::Teacher(const core::TrajectoryDb &db, TeacherWorkloads workloads,
       m_seed(seed) {
     const auto &floors = m_objective.floors();
     std::cout << std::format("teacher: {} join pairs ({} positive), floors knn {:.4f}, range "
-                             "{:.4f}, where-at {:.4f}, join {:.4f}, shape {:.4f}, margin {:.4f}\n",
+                             "{:.4f}, where {:.4f}, join {:.4f}, shape {:.4f}, margin {:.4f}\n",
                              m_objective.pair_count(), m_objective.positive_count(),
                              floors[Objective::Knn], floors[Objective::Range],
-                             floors[Objective::WhereAt], floors[Objective::Join],
+                             floors[Objective::Where], floors[Objective::Join],
                              floors[Objective::Shape], floors[Objective::Margin]);
 }
 

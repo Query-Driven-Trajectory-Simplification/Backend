@@ -267,7 +267,7 @@ core::KeptPointsPerTrajectory rdp_at(const core::TrajectoryDb &db,
     return kept;
 }
 
-// Stage 2 presets: w_wa = 1 (only ratios matter), w_geo and w_rng on a factor-4 log grid wide
+// Stage 2 presets: w_where = 1 (only ratios matter), w_geo and w_rng on a factor-4 log grid wide
 // enough that the best preset is rarely on its edge
 std::vector<std::array<double, 3>> preset_grid() {
     std::vector<std::array<double, 3>> presets;
@@ -438,7 +438,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     const auto test = test_workloads.view();
     const auto floor_db = core::materialize(db, core::endpoints_only(db));
     const auto floor_scores =
-        evaluator::Evaluator(db, floor_db, test, config.where_at_scoring).evaluate().scores;
+        evaluator::Evaluator(db, floor_db, test, config.where_scoring).evaluate().scores;
     const auto input_ctx =
         student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
     std::cerr << std::format("[eval] test workloads, floor and student inputs in {:.2f}s\n",
@@ -464,8 +464,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                 out << header;
             return out;
         };
-        csv_out.emplace(open(*args.csv_path,
-                             "split,seed,method,share_pct,j4,knn,range,where_at,join,ujoin,ms\n"));
+        csv_out.emplace(
+            open(*args.csv_path, "split,seed,method,share_pct,j4,knn,range,where,join,ujoin,ms\n"));
         auto pool_path = *args.csv_path;
         pool_path.replace_filename(args.csv_path->stem().string() + "_pool.csv");
         pool_out.emplace(open(pool_path, "split,seed,share_pct,pool_frac,teacher_in_pool\n"));
@@ -476,9 +476,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         validate_kept(kept, db, total_budget);
         const auto simplified_db = core::materialize(db, kept);
         const auto raw_scores =
-            evaluator::Evaluator(db, simplified_db, test, config.where_at_scoring)
-                .evaluate()
-                .scores;
+            evaluator::Evaluator(db, simplified_db, test, config.where_scoring).evaluate().scores;
         const auto norm = evaluator::normalize_scores(raw_scores, floor_scores);
 
         double unseen_sum = 0.0;
@@ -489,16 +487,16 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         const double unseen_join = unseen_sum / static_cast<double>(unseen_joins.size());
 
         std::cout << std::format(
-            "RESULT | {:<20} | {:5.2f}% | J4 {:6.4f} | kNN {:6.4f} | Rng {:6.4f} | WA {:6.4f} | "
+            "RESULT | {:<20} | {:5.2f}% | J4 {:6.4f} | kNN {:6.4f} | Rng {:6.4f} | Where {:6.4f} | "
             "Join {:6.4f} | uJoin {:6.4f} | {:7.1f}ms\n",
-            label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where_at, norm.join,
+            label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where, norm.join,
             unseen_join, ms);
         std::cout.flush();
         if (csv_out) {
             *csv_out << std::format(
                 "{},{},{},{:.2f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.1f}\n",
                 split_data.label, seed, label, share * 100.0, norm.combined, norm.knn, norm.range,
-                norm.where_at, norm.join, unseen_join, ms);
+                norm.where, norm.join, unseen_join, ms);
             csv_out->flush();
         }
     };

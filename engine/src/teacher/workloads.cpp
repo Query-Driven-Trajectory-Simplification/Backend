@@ -222,8 +222,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
     }
 
     workloads.range = query::generate_range_queries(db, config.range, seed + kRangeSeedOffset);
-    workloads.where_at =
-        query::generate_where_at_queries(db, config.where_at, seed + kWhereAtSeedOffset);
+    workloads.where = query::generate_where_queries(db, config.where, seed + kWhereSeedOffset);
     for (const double eps : config.extra_join_eps_m) {
         ExtraJoin extra{.eps_m = eps, .positives = {}, .negatives = {}};
         collect_pairs(db, eps, extra.positives, extra.negatives);
@@ -239,7 +238,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
                              "boxes, {} probes\n",
                              workloads.knn.size(), invalid, workloads.positives.size(),
                              workloads.negatives.size(), workloads.range.queries.size(),
-                             workloads.where_at.queries.size());
+                             workloads.where.queries.size());
     return workloads;
 }
 

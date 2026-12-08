@@ -13,7 +13,7 @@ from pathlib import Path
 from collections import defaultdict
 
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
-METRICS = ["J4", "norm_knn", "norm_range", "norm_where_at", "norm_join"]
+METRICS = ["J4", "norm_knn", "norm_range", "norm_where", "norm_join"]
 # Each step of the teacher, from the arm before it to the arm after it
 STEPS = [("budget search", "RDP_a0", "BUDGET_RDP"),
          ("recipe choice at searched budgets", "BUDGET_RDP", "BUDGET_CHOICE"),

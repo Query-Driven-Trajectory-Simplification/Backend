@@ -2,7 +2,7 @@
 
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/query/range_query.hpp"
-#include "backend/engine/query/where_at_query.hpp"
+#include "backend/engine/query/where_query.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,7 +13,7 @@ namespace teacher {
 
 // Offsets added to the run seed, one per random draw, so no two draws share a stream
 inline constexpr std::uint64_t kRangeSeedOffset = 7001;
-inline constexpr std::uint64_t kWhereAtSeedOffset = 7002;
+inline constexpr std::uint64_t kWhereSeedOffset = 7002;
 inline constexpr std::uint64_t kOrderSeedOffset = 7004;
 
 inline constexpr std::size_t kRangeQueryCount = 128000;
@@ -24,7 +24,7 @@ struct WorkloadConfig {
     double join_eps_m = 150.0;
     std::vector<double> extra_join_eps_m;
     query::RangeConfig range{.query_count = kRangeQueryCount};
-    query::WhereAtConfig where_at;
+    query::WhereConfig where;
 };
 
 // A database trajectory used as a kNN query against the rest, itself excluded
@@ -60,7 +60,7 @@ struct TeacherWorkloads {
     // (add_ranked_neighbours)
     std::vector<std::vector<RankedNeighbour>> ranked;
     query::RangeWorkload range;
-    query::WhereAtWorkload where_at;
+    query::WhereWorkload where;
 };
 
 // kNN and join pairs come from cache_dir/teacher_cache_seed<seed>.bin when it matches the database

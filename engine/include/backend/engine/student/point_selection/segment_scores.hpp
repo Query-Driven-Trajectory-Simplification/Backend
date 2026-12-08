@@ -12,7 +12,7 @@ namespace student::detail {
 struct SegmentScores {
     double ped_l1_sum = 0.0; // trapezoidal arc-weighted perpendicular error (m * m)
     double max_dev = 0.0;    // max perpendicular distance (m)
-    double wa_sum = 0.0;     // sum of ramp_unit over probes in [t_a, t_b)
+    double where_sum = 0.0;  // sum of ramp_unit over probes in [t_a, t_b)
 };
 
 SegmentScores

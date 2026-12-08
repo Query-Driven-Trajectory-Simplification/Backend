@@ -1,7 +1,7 @@
 # Query-Driven Trajectory Simplification
 
 C++ backend for simplifying GPS trajectories under a point budget and measuring how well the
-simplified data still answers kNN, range, where-at-time and similarity join queries.
+simplified data still answers kNN, range, where and similarity join queries.
 
 ## Requirements
 
@@ -83,8 +83,8 @@ config, whose keys are added to it. A key may be set in only one file.
 | `algorithms` | Simplification algorithms to run: `RDP`, `SED`, `UNIFORM`, `RDP_GLOBAL`, `BOTTOM_UP_PED`, `BOTTOM_UP_DAD`, `BOTTOM_UP_PED_GLOBAL`. The global variants allocate the total budget by PED and run once per share, independently of `allocation_alphas` |
 | `knn` | `k` and `query_count` (`0` = every trajectory in the query split) |
 | `range` | Box size (m), time window (s) and sampling limits for range queries |
-| `where_at` | Probes per trajectory and max time gap (s) between points to probe |
-| `where_at_scoring` | Tolerance range (m) for the primary average-hit score, and the hit radius (m) for the within-radius diagnostic |
+| `where` | Probes per trajectory and max time gap (s) between points to probe |
+| `where_scoring` | Tolerance range (m) for the primary average-hit score, and the hit radius (m) for the within-radius diagnostic |
 | `join` | Threshold `eps_m` (m) and `query_count` (`0` = every trajectory in the query split) for held-out similarity join under continuous Fréchet distance. `score_eps_m` lists additional thresholds averaged into the combined score's join term |
 | `allocation_alphas` | Allocation exponents to test: budgets follow size^α (`1` = size-proportional, `0` = equal). Exports for α ≠ 1 get an `_a<α>` suffix |
 | `teacher` | Offline teacher settings (`enabled`, `cache_dir`, `arms`, `range_query_count`, `extra_join_eps_m`, `term_weights`) |
@@ -135,7 +135,7 @@ engine/                 Simplification and evaluation
 ├── split/              Database/query split
 ├── selection/          Simplification algorithms (RDP, SED, UNIFORM, Bottom-Up PED/DAD, global PED)
 ├── allocation/         Distributing the point budget across trajectories
-├── query/              Query workload generation (kNN, range, where-at, join)
+├── query/              Query workload generation (kNN, range, where, join)
 ├── evaluator/          Scoring simplified data against the original
 ├── teacher/            Offline multi-query teacher solver
 ├── student/            Fast two-stage student inference and point selection

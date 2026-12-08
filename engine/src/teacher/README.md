@@ -66,7 +66,7 @@ Files:
 - **Normalised metric:** `(metric − floor) / (1 − floor)`. 0 means no better than endpoints only;
   1 means as good as the original.
 - **J4:** the pipeline's score on the held-out test workloads: the equal mean of four normalised
-  metrics (kNN, range, where-at, join). The join term compares original trajectories from the
+  metrics (kNN, range, where, join). The join term compares original trajectories from the
   held-out query pool with the simplified database (averaged over `join.eps_m` and
   `join.score_eps_m`), so all four terms are held out.
 - **J_T:** the teacher's own score on its training workloads: J4's four terms on the database's
@@ -100,7 +100,7 @@ Files:
 ### What is being chosen
 - At a given budget, the teacher chooses **one candidate per trajectory** from five recipes:
   three query-free selectors (`RDP`, `SED`, `UNIFORM`) and two query-aware greedy selectors
-  (`GREEDY` maximising Range + Where-At, and `GREEDY_JOINT` maximising Range + Where-At + Shape +
+  (`GREEDY` maximising Range + Where, and `GREEDY_JOINT` maximising Range + Where + Shape +
   Margin). Different recipes can produce identical kept sets.
 - Per-trajectory budgets come from value curves, with the total fixed.
 - For example, the three classic candidates for a trajectory with budget 4 might be:
@@ -160,7 +160,7 @@ repeat until nobody wants to switch.
    distinct candidate kept sets c:
 
    ```
-   gain(c) = [separable(i, c) − separable(i, current)]   where-at, shape, margin
+   gain(c) = [separable(i, c) − separable(i, current)]   where, shape, margin
            + join.propose(i, outcomes).gain              exact change in the join F1
            + range.propose(i, coverage).gain             exact change in range macro F1
            + knn.propose(i, distances)                   ranking kNN change
@@ -206,11 +206,11 @@ on disk.
 
 | Struct | Fields | Meaning |
 |---|---|---|
-| `WorkloadConfig` | `k`, `join_eps_m`, `extra_join_eps_m`, `range`, `where_at` | Settings, taken from the pipeline config (`knn.k`, `join.eps_m`, `teacher.extra_join_eps_m` or else `join.score_eps_m`, `range` with the teacher's own query count, `where_at`) |
+| `WorkloadConfig` | `k`, `join_eps_m`, `extra_join_eps_m`, `range`, `where` | Settings, taken from the pipeline config (`knn.k`, `join.eps_m`, `teacher.extra_join_eps_m` or else `join.score_eps_m`, `range` with the teacher's own query count, `where`) |
 | `KnnEntry` | `valid`, `top`, `cutoff` | Database trajectory e as a kNN query: its k nearest other trajectories, and `cutoff`, the Fréchet distance to the (k+1)th. `valid = false` if it has fewer than k+1 neighbours. |
 | `JoinPair` | `i < j` | A pair of database trajectories |
 | `ExtraJoin` | `eps_m`, `positives`, `negatives` | The join pairs at one extra threshold, all of them used |
-| `TeacherWorkloads` | `knn`, `ranked`, `positives`, `negatives`, `extra_joins`, `range`, `where_at`, plus the settings | Everything the objective needs (`ranked` populated by `add_ranked_neighbours`, cached in `teacher_ranked_seed<seed>_d<depth>.bin`) |
+| `TeacherWorkloads` | `knn`, `ranked`, `positives`, `negatives`, `extra_joins`, `range`, `where`, plus the settings | Everything the objective needs (`ranked` populated by `add_ranked_neighbours`, cached in `teacher_ranked_seed<seed>_d<depth>.bin`) |
 
 **Positives** are true join pairs: the originals are within `join_eps_m` (continuous Fréchet).
 **Negatives** are candidate pairs whose endpoints are within `join_eps_m`, but whose originals are
@@ -225,9 +225,9 @@ not. They matter because the join metric is F1: simplification can make negative
      fingerprint, seed, `k`, and `join_eps_m`, it uses the cached kNN entries and pairs. Older cache
      versions are rebuilt once because their metadata-only fingerprints cannot verify the point contents.
   3. Otherwise, it builds everything with `build_knn` and `collect_pairs`, then `save`s it.
-  4. Always regenerates the range boxes and where-at probes. They are fast, and use their own seeds
+  4. Always regenerates the range boxes and where probes. They are fast, and use their own seeds
      (`seed + 7001` and `seed + 7002`). Range draws its acceptance stream from its seed + 1, the
-     same stream as where-at's; harmless, and kept so existing workloads and results stay valid.
+     same stream as where's; harmless, and kept so existing workloads and results stay valid.
   5. Always regenerates the extra joins, one self join per extra threshold. They are not cached, so
      changing the thresholds does not invalidate the kNN cache.
 - **Output:** a `TeacherWorkloads`. It prints whether the cache was hit, and the counts.
@@ -286,7 +286,7 @@ not. They matter because the join metric is F1: simplification can make negative
 
 ### Why
 
-This is the score the teacher maximises on its training workloads. kNN, range, where-at and join
+This is the score the teacher maximises on its training workloads. kNN, range, where and join
 use J4's metric definitions on database queries; the value curves use a per-trajectory kNN check
 instead. Improvements on training workloads must still be checked against held-out J4.
 
@@ -297,7 +297,7 @@ Six terms, each normalised `(metric − floor) / (1 − floor)`, then averaged w
 |---|---|---|
 | kNN | recall@k of each database query, as original, ranked on the compressed database (`knn_recall`, tracked by `KnnState`) | recall@k |
 | Range | average `2 * found / (reference size + found)` over boxes with nonempty references | range macro F1 |
-| Where-at | average-hit ramp over i's probes: `clamp((max − err) / (max − min), 0, 1)` | where-at average-hit |
+| Where | average-hit ramp over i's probes: `clamp((max − err) / (max − min), 0, 1)` | where average-hit |
 | Join | held-out macro F1 per threshold (original query, compressed partner, both directions), each normalised by its floor, then averaged | J4's join grid mean, computed the same way |
 | Shape | average of the ramp (`min_shape_m`–`max_shape_m`, 25–200 m on GeoLife) on `DeviationProfile::max_m` and its arc-length-weighted ramp `arc_shape`, averaged over trajectories | none: a prior for queries the workloads lack |
 | Margin | combines kNN margins (average of `survive(max_m)` and `survive(rms_m)` over `workloads.ranked`) with join boundary margins (`survive(max_m)` over ranked neighbours within `2·eps`), where `survive(dev, gap)` is 1 for `dev ≤ gap`, else ½(1 + gap / dev) | held-out kNN and join: whether i's rank/threshold side survives deviation |
@@ -308,7 +308,7 @@ is at most it. Shape and margin need no query results, so they also cover held-o
 them the teacher starved trajectories its training workloads never touch. The weights were chosen
 on pseudo-held-out splits of the database and confirmed on four seeds (research notes, 2026-11-22).
 
-Where-at, shape and margin are **separable**. Range macro F1 and ranking kNN depend on other
+Where, shape and margin are **separable**. Range macro F1 and ranking kNN depend on other
 trajectories; the join and kNN are tracked incrementally during the loop and trades.
 
 Why range has no false positives: kept points are a subset of the original points, so a simplified
@@ -339,8 +339,8 @@ trajectory can't have a point in a box the original had none in.
 
 - **Why:** everything that doesn't depend on a particular simplification is computed once here,
   so each later score is cheap.
-- **Input:** the database, the workloads, and the where-at tolerances (`ObjectiveConfig`, from the
-  pipeline's `where_at_scoring`).
+- **Input:** the database, the workloads, and the where tolerances (`ObjectiveConfig`, from the
+  pipeline's `where_scoring`).
 - **Computation:**
   1. **Inverts kNN.** The workloads say "query e has top k {i, …}". The constructor turns this into
      `m_knn[i]` = every (e, cutoff) where i is in e's top k, so scoring trajectory i only touches
@@ -348,8 +348,8 @@ trajectory can't have a point in a box the original had none in.
   2. **Inverts range.** `m_range[i]` contains every box i is in. Its default weight is the
      marginal macro F1 of recovering i when all other reference trajectories are found. Greedy
      candidate construction uses these weights; curve scoring recomputes them against fixed partners.
-  3. **Groups where-at probes** per trajectory in `m_sorted_probes[i]` (sorted by timestamp), with
-     `m_where_at_weight = 1 / trajectories with probes` (averaged per trajectory, like the
+  3. **Groups where probes** per trajectory in `m_sorted_probes[i]` (sorted by timestamp), with
+     `m_where_weight = 1 / trajectories with probes` (averaged per trajectory, like the
      evaluator).
   4. **Builds the join links.** Positives first, then negatives. Each pair is linked from both sides
      in `m_links` and bracketed in `m_pair_lower`/`m_pair_upper`. `m_truth[slot]` counts positives per
@@ -367,13 +367,13 @@ trajectory can't have a point in a box the original had none in.
 
 ### `raw_separable(i, candidate)` — private
 
-- **Why:** the where-at, shape and margin terms for one trajectory. The kNN slot stays 0: the
+- **Why:** the where, shape and margin terms for one trajectory. The kNN slot stays 0: the
   per-trajectory kNN check is done in `independent_value`, the ranking term in `metrics`.
 - **Input:** trajectory index and a prepared candidate view.
 - **Computation:**
-  - **Where-at:** linearly scans `m_sorted_probes[i]` alongside the candidate's timestamps,
+  - **Where:** linearly scans `m_sorted_probes[i]` alongside the candidate's timestamps,
     interpolating each probe position inline, applying the tolerance ramp, and averaging over i's
-    probes times `m_where_at_weight`.
+    probes times `m_where_weight`.
   - **Shape and margin**, when weighted: computes (or reuses) `deviation_profile` once, then fills
     both terms via `fill_shape_margin`.
 - **Output:** `Terms`, with i's raw separable contributions (range and join slots 0).
@@ -381,7 +381,7 @@ trajectory can't have a point in a box the original had none in.
 ### `separable(i, kept)` — public
 
 - **Input:** trajectory index and kept set.
-- **Computation:** `Σ m_scale[m] · raw_separable[m] − m_endpoint_separable[i]` over where-at,
+- **Computation:** `Σ m_scale[m] · raw_separable[m] − m_endpoint_separable[i]` over where,
   shape and margin.
 - **Output:** i's separable part of J_T, 0 at endpoints only. Summed over all
   trajectories, this equals those terms' share of J_T exactly.
@@ -398,7 +398,7 @@ trajectory can't have a point in a box the original had none in.
   marginal held-out join F1 on i's partners' slots (`JoinState::gain`) when `JoinState` is given.
 - **Output:** an approximate per-trajectory score: range is marginal against fixed partners and
   kNN ignores competitors. The loop corrects both.
-- `prepare_independent` computes the range, where-at and join terms once, together with
+- `prepare_independent` computes the range, where and join terms once, together with
   the upper bound used to order candidates. `independent_value(score, beat)` reuses those terms
   while checking kNN, so a candidate is not rescored just because its bound was promising. The
   prepared score borrows its candidate's coordinates and must be used before they change.
@@ -419,7 +419,7 @@ trajectory can't have a point in a box the original had none in.
   only), and `CoarseScreenAgreesWithTheFullTest` checks it.
 - Speed, Geolife seed 42, 24 threads: these screens, one `CandidateMaker` per trajectory shared by
   curves, candidates and trades, the k-th place read from the ranking in `propose_bounded` (and
-  the stored distance ± both deviation bounds tried first), the greedy where-at score skipping
+  the stored distance ± both deviation bounds tried first), the greedy where score skipping
   `hypot` outside its ramp, cached edge lengths for the deviation bound, the loop reusing the
   tracker's distances for each start candidate, and the tracker taking its list distances from
   `query::knn_with_distances` took the teacher from 206 s to 104 s at 0.25 % and from 444 s to
@@ -526,7 +526,7 @@ simplified.
 |---|---|
 | `CandidateIndex`, `kCandidates` | Named indices and labels for the five candidate recipes. The index is the "method". |
 | `kArms` | the four arm names, listed in `teacher.hpp` |
-| `TeacherConfig` | `enabled`, `cache_dir`, `arms`, `range_query_count` (default 128000), `extra_join_eps_m` (default: `join.score_eps_m`), `term_weights` (kNN, range, where-at, join, shape, margin; 4 to 6 values, missing ones 0; default 1, 1, 1, 1, 0, 0) |
+| `TeacherConfig` | `enabled`, `cache_dir`, `arms`, `range_query_count` (default 128000), `extra_join_eps_m` (default: `join.score_eps_m`), `term_weights` (kNN, range, where, join, shape, margin; 4 to 6 values, missing ones 0; default 1, 1, 1, 1, 0, 0) |
 | `Arm` | one result: `name`, `simplification` (for the pipeline), `objective` (its J_T) |
 | `Candidates` | `candidates[c][i]` = trajectory i simplified with method c |
 | `Methods` | one method index per trajectory, i.e. a selection |
@@ -608,7 +608,7 @@ trackers; `run` updates them in place, so it runs once.
   allocation; `refine_points` frees individual knots and rebalances per-trajectory budgets directly
   against exact coupled `J_T`.
 - **Computation:** alternates up to `kMaxRefineCycles` cycles of:
-  1. **Intra-trajectory knot refinement** (`Greedy::refine_candidates`): single-knot Range+WA
+  1. **Intra-trajectory knot refinement** (`Greedy::refine_candidates`): single-knot Range+Where
      shifts, red-black simultaneous shifts (all and max+RMS-safe), and Fréchet peak/midpoint
      shifts on worst max/RMS segments at fixed budget `b_i`.
   2. **Inter-trajectory 1-point trading** (`Greedy::point_trade_candidates`): pairs highest-gain

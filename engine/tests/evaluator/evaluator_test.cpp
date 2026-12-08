@@ -22,36 +22,36 @@ core::TrajectoryDb endpoints(const core::TrajectoryDb &db) {
 
 } // namespace
 
-TEST(Evaluator, CollectsBothWhereAtScoresWithoutUnconfiguredQueries) {
+TEST(Evaluator, CollectsBothWhereScoresWithoutUnconfiguredQueries) {
     const auto db = original();
-    const auto workload = query::generate_where_at_queries(db);
-    evaluator::Evaluator evaluator(db, db, {.where_at = workload.queries});
+    const auto workload = query::generate_where_queries(db);
+    evaluator::Evaluator evaluator(db, db, {.where = workload.queries});
     const auto scores = evaluator.evaluate().scores;
-    EXPECT_DOUBLE_EQ(scores.where_at.within_radius, 1);
-    EXPECT_DOUBLE_EQ(scores.where_at.average_hit, 1);
+    EXPECT_DOUBLE_EQ(scores.where.within_radius, 1);
+    EXPECT_DOUBLE_EQ(scores.where.average_hit, 1);
     EXPECT_TRUE(std::isnan(scores.knn.recall_at_k));
     EXPECT_TRUE(std::isnan(scores.range_recall));
 }
 
-TEST(Evaluator, DelegatesToWhereAtModule) {
+TEST(Evaluator, DelegatesToWhereModule) {
     const auto db = original();
     const auto compressed = endpoints(db);
-    const auto workload = query::generate_where_at_queries(db);
-    const evaluator::WhereAtScoringConfig config{200, 50, 250};
-    const auto expected = evaluator::evaluate_where_at(compressed, workload.queries, config);
-    evaluator::Evaluator evaluator(db, compressed, {.where_at = workload.queries}, config);
-    EXPECT_DOUBLE_EQ(evaluator.get_where_at_scores().within_radius, expected.within_radius);
-    EXPECT_DOUBLE_EQ(evaluator.evaluate().scores.where_at.average_hit, expected.average_hit);
+    const auto workload = query::generate_where_queries(db);
+    const evaluator::WhereScoringConfig config{200, 50, 250};
+    const auto expected = evaluator::evaluate_where(compressed, workload.queries, config);
+    evaluator::Evaluator evaluator(db, compressed, {.where = workload.queries}, config);
+    EXPECT_DOUBLE_EQ(evaluator.get_where_scores().within_radius, expected.within_radius);
+    EXPECT_DOUBLE_EQ(evaluator.evaluate().scores.where.average_hit, expected.average_hit);
 }
 
 TEST(Evaluator, ReusesSameWorkloadAcrossDatabases) {
     const auto db = original();
     const auto compressed = endpoints(db);
-    const auto workload = query::generate_where_at_queries(db);
-    evaluator::Evaluator baseline(db, db, {.where_at = workload.queries});
-    evaluator::Evaluator simplified(db, compressed, {.where_at = workload.queries});
-    EXPECT_DOUBLE_EQ(baseline.get_where_at_scores().within_radius, 1);
-    EXPECT_LT(simplified.get_where_at_scores().within_radius, 1);
+    const auto workload = query::generate_where_queries(db);
+    evaluator::Evaluator baseline(db, db, {.where = workload.queries});
+    evaluator::Evaluator simplified(db, compressed, {.where = workload.queries});
+    EXPECT_DOUBLE_EQ(baseline.get_where_scores().within_radius, 1);
+    EXPECT_LT(simplified.get_where_scores().within_radius, 1);
 }
 
 TEST(Evaluator, NoWorkloadsReturnsUndefinedScores) {
@@ -60,8 +60,8 @@ TEST(Evaluator, NoWorkloadsReturnsUndefinedScores) {
     const auto scores = evaluator.evaluate().scores;
     EXPECT_TRUE(std::isnan(scores.knn.recall_at_k));
     EXPECT_TRUE(std::isnan(scores.range_recall));
-    EXPECT_TRUE(std::isnan(scores.where_at.within_radius));
-    EXPECT_TRUE(std::isnan(scores.where_at.average_hit));
+    EXPECT_TRUE(std::isnan(scores.where.within_radius));
+    EXPECT_TRUE(std::isnan(scores.where.average_hit));
 }
 
 TEST(Evaluator, AveragesRangeRecallOverQueries) {
@@ -89,17 +89,17 @@ TEST(Evaluator, RejectsDifferentTrajectoryCountsAndIds) {
     EXPECT_THROW((evaluator::Evaluator(db, wrong_id)), std::invalid_argument);
 }
 
-TEST(Evaluator, CollectsKnnAndWhereAtScoresTogether) {
+TEST(Evaluator, CollectsKnnAndWhereScoresTogether) {
     const core::TrajectoryDb db({0, 2, 4}, {10, 20}, {0, 20, 0, 20}, {0, 1, 10, 11}, {0, 0, 0, 0});
-    const auto where_at = query::generate_where_at_queries(db);
+    const auto where = query::generate_where_queries(db);
     const auto knn = query::generate_knn_queries(db, db, {.k = 2, .query_count = 0});
-    evaluator::Evaluator evaluator(db, db, {.knn = &knn, .where_at = where_at.queries});
+    evaluator::Evaluator evaluator(db, db, {.knn = &knn, .where = where.queries});
 
     const auto scores = evaluator.evaluate().scores;
     EXPECT_DOUBLE_EQ(scores.knn.recall_at_k, 1);
     EXPECT_EQ(scores.knn.query_count, 2u);
-    EXPECT_DOUBLE_EQ(scores.where_at.within_radius, 1);
-    EXPECT_DOUBLE_EQ(scores.where_at.average_hit, 1);
+    EXPECT_DOUBLE_EQ(scores.where.within_radius, 1);
+    EXPECT_DOUBLE_EQ(scores.where.average_hit, 1);
     EXPECT_DOUBLE_EQ(evaluator.get_knn_scores().recall_at_k, scores.knn.recall_at_k);
 }
 

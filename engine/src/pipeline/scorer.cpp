@@ -11,8 +11,8 @@ namespace {
 void print_scores(const evaluator::ScoreTable &scores) {
     std::cout << "  knn recall@k: " << scores.knn.recall_at_k << " (" << scores.knn.query_count
               << " queries)\n";
-    std::cout << "  where-at: average hit=" << scores.where_at.average_hit
-              << ", within radius=" << scores.where_at.within_radius << '\n';
+    std::cout << "  where: average hit=" << scores.where.average_hit
+              << ", within radius=" << scores.where.within_radius << '\n';
     std::cout << "  range F1: " << scores.range_f1 << ", recall: " << scores.range_recall << '\n';
     std::cout << "  join F1: " << scores.join.f1 << ", precision: " << scores.join.precision
               << ", recall: " << scores.join.recall << ", micro F1: " << scores.join.micro_f1
@@ -21,7 +21,7 @@ void print_scores(const evaluator::ScoreTable &scores) {
 
 void print_normalized(const evaluator::NormalizedScores &scores) {
     std::cout << "  normalized: knn=" << scores.knn << ", range=" << scores.range
-              << ", where-at=" << scores.where_at << ", join=" << scores.join
+              << ", where=" << scores.where << ", join=" << scores.join
               << ", combined J4=" << scores.combined << '\n';
 }
 
@@ -38,7 +38,7 @@ Scorer::Scorer(const core::TrajectoryDb &database, const TestWorkloads &workload
     const auto floor_db = core::materialize(database, core::endpoints_only(database));
     std::cout << "floor, endpoints only: ";
     print_size("compressed", floor_db);
-    m_floor = evaluator::Evaluator(database, floor_db, m_workloads, config.where_at_scoring)
+    m_floor = evaluator::Evaluator(database, floor_db, m_workloads, config.where_scoring)
                   .evaluate()
                   .scores;
     print_scores(m_floor);
@@ -50,7 +50,7 @@ void Scorer::score(std::string_view label, std::string_view name,
     std::cout << label << ": ";
     print_size("compressed", compressed);
     const auto evaluation =
-        evaluator::Evaluator(m_database, compressed, m_workloads, m_config.where_at_scoring)
+        evaluator::Evaluator(m_database, compressed, m_workloads, m_config.where_scoring)
             .evaluate();
     print_scores(evaluation.scores);
     print_normalized(evaluator::normalize_scores(evaluation.scores, m_floor));

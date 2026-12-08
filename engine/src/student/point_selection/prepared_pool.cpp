@@ -24,7 +24,7 @@ std::vector<TimedPoint> build_probes(const core::TrajectoryView &traj, double ma
     if (end_t <= start_t)
         return {};
 
-    // Intervals the where-at generator probes: gaps up to max_gap_seconds
+    // Intervals the where generator probes: gaps up to max_gap_seconds
     std::vector<double> cumulative_duration;
     std::vector<std::size_t> segment_indices;
     cumulative_duration.reserve(traj_len);
@@ -94,7 +94,7 @@ RangeCoverage build_range_coverage(const core::TrajectoryView &traj,
     const std::size_t pool_size = pool.size();
     coverage.boxes_covered_by.resize(pool_size);
     if (pool_size == 0 || boxes.empty())
-        return coverage; // no uncovered boxes: the budget goes to shape and where-at
+        return coverage; // no uncovered boxes: the budget goes to shape and where
 
     const std::size_t num_boxes = std::min(boxes.size(), kMaxBoxes);
     double box_weight_sum = 0.0;
@@ -146,24 +146,24 @@ RouteArc build_route_arc(const core::TrajectoryView &traj, std::span<const std::
     return {.metres_at = std::move(cumulative_arc_at_point), .inv_length = inverse_arc_length};
 }
 
-WhereAtProbes build_where_at_probes(const core::TrajectoryView &traj,
-                                    std::span<const std::size_t> pool, const SelectorShape &shape) {
-    WhereAtProbes where_at;
-    where_at.points = build_probes(traj, shape.max_gap_seconds, shape.probes);
-    const std::size_t probe_count = where_at.points.size();
-    where_at.weight_each = probe_count == 0 ? 0.0 : 1.0 / static_cast<double>(probe_count);
+WhereProbes build_where_probes(const core::TrajectoryView &traj, std::span<const std::size_t> pool,
+                               const SelectorShape &shape) {
+    WhereProbes where;
+    where.points = build_probes(traj, shape.max_gap_seconds, shape.probes);
+    const std::size_t probe_count = where.points.size();
+    where.weight_each = probe_count == 0 ? 0.0 : 1.0 / static_cast<double>(probe_count);
 
-    where_at.first_at_or_after.resize(pool.size());
+    where.first_at_or_after.resize(pool.size());
     std::size_t probe_idx = 0;
     for (std::size_t i = 0; i < pool.size(); ++i) {
         const double candidate_t = static_cast<double>(traj.t[pool[i]]);
-        while (probe_idx < probe_count && where_at.points[probe_idx].t < candidate_t)
+        while (probe_idx < probe_count && where.points[probe_idx].t < candidate_t)
             ++probe_idx;
-        where_at.first_at_or_after[i] = probe_idx;
+        where.first_at_or_after[i] = probe_idx;
     }
     const std::size_t past_last_probe = probe_count;
-    where_at.first_at_or_after.back() = past_last_probe;
-    return where_at;
+    where.first_at_or_after.back() = past_last_probe;
+    return where;
 }
 
 } // namespace
@@ -177,7 +177,7 @@ PoolScoringInputs prepare_pool(const core::TrajectoryView &traj, std::span<const
         return scoring_inputs;
 
     scoring_inputs.arc = build_route_arc(traj, pool);
-    scoring_inputs.where_at = build_where_at_probes(traj, pool, shape);
+    scoring_inputs.where = build_where_probes(traj, pool, shape);
     scoring_inputs.range = build_range_coverage(traj, pool, uncov_boxes, uncov_frac);
     return scoring_inputs;
 }

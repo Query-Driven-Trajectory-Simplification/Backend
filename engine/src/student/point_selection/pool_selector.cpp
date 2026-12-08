@@ -56,9 +56,9 @@ struct SelectionState {
     std::vector<std::uint16_t> cover_counts;
 
     SegmentScores score_segment(std::size_t start_pos, std::size_t end_pos) const {
-        return detail::eval_segment_scores(
-            traj, pool, prepared.arc.metres_at, prepared.where_at.points,
-            prepared.where_at.first_at_or_after, shape, start_pos, end_pos);
+        return detail::eval_segment_scores(traj, pool, prepared.arc.metres_at,
+                                           prepared.where.points, prepared.where.first_at_or_after,
+                                           shape, start_pos, end_pos);
     }
     void add_cover(std::size_t pool_pos) {
         for (std::uint16_t box_id : prepared.range.boxes_covered_by[pool_pos])
@@ -81,12 +81,12 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
     const auto &traj = state.traj;
     const auto pool = state.pool;
     const double inv_total_arc = state.prepared.arc.inv_length;
-    const double inv_probes = state.prepared.where_at.weight_each;
+    const double inv_probes = state.prepared.where.weight_each;
     const double r_max = std::max(1.0, state.shape.max_tolerance_m);
     auto &kept_positions = state.kept_positions;
     auto &segment_scores = state.segment_scores;
 
-    // Greedy insertion of the point maximising w_geo * geo_gain + w_wa * where_at_gain +
+    // Greedy insertion of the point maximising w_geo * geo_gain + w_where * where_gain +
     // w_rng * range_gain. Per segment, 3 candidates are tried: max PED, max SED, and best range
     // gain
     while (kept_positions.size() < budget) {
@@ -155,11 +155,12 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
                     inv_total_arc;
                 const double geo_gain = (perp_dist + l1_drop) / r_max;
 
-                const double where_at_gain =
-                    (left_scores.wa_sum + right_scores.wa_sum - base_scores.wa_sum) * inv_probes;
+                const double where_gain =
+                    (left_scores.where_sum + right_scores.where_sum - base_scores.where_sum) *
+                    inv_probes;
                 const double range_gain = state.range_gain_if_added(cand_pos);
 
-                const double gain = weights.w_geo * geo_gain + weights.w_wa * where_at_gain +
+                const double gain = weights.w_geo * geo_gain + weights.w_where * where_gain +
                                     weights.w_rng * range_gain;
                 if (gain > best_gain) {
                     best_gain = gain;
@@ -186,7 +187,7 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
 void polish_knots(SelectionState &state, const SelectorWeights &weights) {
     const auto &shape = state.shape;
     const double inv_total_arc = state.prepared.arc.inv_length;
-    const double inv_probes = state.prepared.where_at.weight_each;
+    const double inv_probes = state.prepared.where.weight_each;
     const double r_max = std::max(1.0, shape.max_tolerance_m);
     auto &kept_positions = state.kept_positions;
     auto &segment_scores = state.segment_scores;
@@ -213,10 +214,10 @@ void polish_knots(SelectionState &state, const SelectorWeights &weights) {
                         (left_scores.ped_l1_sum + right_scores.ped_l1_sum) * inv_total_arc;
                     const double new_seg_max = std::max(left_scores.max_dev, right_scores.max_dev);
                     const double geo_score = -(geo_l1 + new_seg_max) / r_max;
-                    const double where_at_score =
-                        (left_scores.wa_sum + right_scores.wa_sum) * inv_probes;
+                    const double where_score =
+                        (left_scores.where_sum + right_scores.where_sum) * inv_probes;
                     const double range_score = state.range_gain_if_added(cand_pos);
-                    return weights.w_geo * geo_score + weights.w_wa * where_at_score +
+                    return weights.w_geo * geo_score + weights.w_where * where_score +
                            weights.w_rng * range_score;
                 };
 

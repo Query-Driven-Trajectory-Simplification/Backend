@@ -342,16 +342,16 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
                  detail::range_marginal(ref.size() - 1, ref.size(), m_scored_boxes)});
     }
 
-    // Where-at: probes per trajectory, sorted by t for linear scoring
+    // Where: probes per trajectory, sorted by t for linear scoring
     m_sorted_probes.resize(n);
-    for (const auto &probe : workloads.where_at.queries)
+    for (const auto &probe : workloads.where.queries)
         m_sorted_probes[probe.trajectory_index].push_back(
             {probe.t, probe.reference.x, probe.reference.y});
     for (auto &sorted : m_sorted_probes)
         std::ranges::sort(sorted, {}, &Probe::t);
     const auto with_probes =
         std::ranges::count_if(m_sorted_probes, [](const auto &probes) { return !probes.empty(); });
-    m_where_at_weight = with_probes ? 1.0 / static_cast<double>(with_probes) : 0.0;
+    m_where_weight = with_probes ? 1.0 / static_cast<double>(with_probes) : 0.0;
 
     // Join terms: join_eps_m, then the extra thresholds. Pairs are stored positives first, then
     // negatives
@@ -455,7 +455,7 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
     core::parallel_for(n, [&](std::size_t i) {
         const auto endpoint_terms =
             raw_separable(i, PreparedTrajectory(db.trajectory(i), endpoints[i]).view());
-        for (const auto m : {WhereAt, Shape, Margin})
+        for (const auto m : {Where, Shape, Margin})
             m_endpoint_separable[i] += m_scale[m] * endpoint_terms[m];
     });
 }
@@ -574,7 +574,7 @@ Objective::Terms Objective::raw_separable(std::size_t i, const core::TrajectoryV
             else if (sq < far_sq)
                 sum += ramp(std::sqrt(sq), m_config.min_tolerance_m, m_config.max_tolerance_m);
         }
-        terms[WhereAt] = m_where_at_weight * sum / static_cast<double>(m_sorted_probes[i].size());
+        terms[Where] = m_where_weight * sum / static_cast<double>(m_sorted_probes[i].size());
     }
 
     const bool shape = m_config.term_weights[Shape] > 0;
@@ -620,14 +620,14 @@ double Objective::separable(std::size_t i, std::span<const std::size_t> kept) co
 
 double Objective::separable(std::size_t i, const core::TrajectoryView &candidate) const {
     const auto t = raw_separable(i, candidate);
-    return m_scale[WhereAt] * t[WhereAt] + m_scale[Shape] * t[Shape] + m_scale[Margin] * t[Margin] -
+    return m_scale[Where] * t[Where] + m_scale[Shape] * t[Shape] + m_scale[Margin] * t[Margin] -
            m_endpoint_separable[i];
 }
 
 double Objective::separable(std::size_t i, const core::TrajectoryView &candidate,
                             const DeviationProfile &profile) const {
     const auto t = raw_separable(i, candidate, &profile);
-    return m_scale[WhereAt] * t[WhereAt] + m_scale[Shape] * t[Shape] + m_scale[Margin] * t[Margin] -
+    return m_scale[Where] * t[Where] + m_scale[Shape] * t[Shape] + m_scale[Margin] * t[Margin] -
            m_endpoint_separable[i];
 }
 
@@ -696,7 +696,7 @@ Objective::prepare_independent(std::size_t i, const core::TrajectoryView &candid
 double Objective::independent_sum(const IndependentScore &score, double knn) const {
     // Range is i's marginal F1 against fixed partners; the loop tracks the actual joint F1
     return m_scale[Knn] * knn + m_scale[Range] * score.terms[Range] +
-           m_scale[WhereAt] * score.terms[WhereAt] + m_scale[Shape] * score.terms[Shape] +
+           m_scale[Where] * score.terms[Where] + m_scale[Shape] * score.terms[Shape] +
            m_scale[Margin] * score.terms[Margin] - m_endpoint_separable[score.trajectory] +
            score.join;
 }
@@ -787,7 +787,7 @@ Objective::Terms Objective::metrics(const KeptPointsPerTrajectory &kept) const {
     core::parallel_for(kept.size(), [&](std::size_t i) { per[i] = raw_separable(i, views[i]); });
     Terms total{};
     for (const auto &terms : per)
-        for (const auto m : {WhereAt, Shape, Margin})
+        for (const auto m : {Where, Shape, Margin})
             total[m] += terms[m];
     total[Range] = RangeState(*this, views).metric();
     total[Join] = join_metric(views);

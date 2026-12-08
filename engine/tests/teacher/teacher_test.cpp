@@ -65,7 +65,7 @@ teacher::WorkloadConfig small_config() {
                     .min_results = 1,
                     .full_accept_at = 1,
                     .attempts_per_query = 1000};
-    config.where_at = {.probes_per_trajectory = 8, .max_gap_seconds = 60.0};
+    config.where = {.probes_per_trajectory = 8, .max_gap_seconds = 60.0};
     return config;
 }
 
@@ -1302,7 +1302,7 @@ TEST_F(TeacherTest, GreedyJointSequencePreservesInvariantsAndMatchesShapeMargin)
         EXPECT_EQ(sorted.back(), orig.size() - 1);
         EXPECT_EQ(std::ranges::adjacent_find(sorted), sorted.end());
 
-        // With WhereAt weight 0, shape_margin(cand) - shape_margin(endpoints) == separable(cand)
+        // With Where weight 0, shape_margin(cand) - shape_margin(endpoints) == separable(cand)
         const teacher::PreparedTrajectory cand(orig, sorted);
         const teacher::PreparedTrajectory ends(orig, std::vector<std::size_t>{0, orig.size() - 1});
         const double expected = obj.shape_margin(i, obj.deviation_profile(i, cand.view())) -

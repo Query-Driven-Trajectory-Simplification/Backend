@@ -7,7 +7,7 @@
 namespace evaluator {
 
 // 0 = the floor (endpoints only), 1 = perfect, unclipped. Combined (J4) averages recall@k,
-// range F1, where-at average-hit and join F1, skipping missing ones. Within-radius is a
+// range F1, where average-hit and join F1, skipping missing ones. Within-radius is a
 // diagnostic only. join averages over its threshold grid, each against its own floor;
 // join_f1 keeps the main threshold alone.
 struct NormalizedScores {
@@ -15,12 +15,12 @@ struct NormalizedScores {
 
     double knn_recall_at_k = missing;
     double range_recall = missing;
-    double where_at_within_radius = missing;
+    double where_within_radius = missing;
     double join_f1 = missing;
 
     double knn = missing;
     double range = missing;
-    double where_at = missing;
+    double where = missing;
     double join = missing;
 
     double combined = missing;

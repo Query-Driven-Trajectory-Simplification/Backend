@@ -48,17 +48,16 @@ NormalizedScores normalize_scores(const ScoreTable &scores, const ScoreTable &fl
     NormalizedScores result;
     result.knn_recall_at_k = normalize(scores.knn.recall_at_k, floor.knn.recall_at_k);
     result.range_recall = normalize(scores.range_recall, floor.range_recall);
-    result.where_at_within_radius =
-        normalize(scores.where_at.within_radius, floor.where_at.within_radius);
+    result.where_within_radius = normalize(scores.where.within_radius, floor.where.within_radius);
     result.join_f1 = normalize(scores.join.f1, floor.join.f1);
 
     result.knn = result.knn_recall_at_k;
     result.range = normalize(scores.range_f1, floor.range_f1);
-    result.where_at = normalize(scores.where_at.average_hit, floor.where_at.average_hit);
+    result.where = normalize(scores.where.average_hit, floor.where.average_hit);
     result.join = join_grid_mean(result.join_f1, scores.join_grid, floor.join_grid);
 
     result.combined =
-        mean_ignoring_nan(std::array{result.knn, result.range, result.where_at, result.join});
+        mean_ignoring_nan(std::array{result.knn, result.range, result.where, result.join});
     return result;
 }
 

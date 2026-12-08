@@ -118,7 +118,7 @@ Args parse_args(int argc, char **argv) {
             args.term_weights = parse_list<double>(value());
             if (args.term_weights->size() < 4 || args.term_weights->size() > teacher::kTermCount)
                 throw std::invalid_argument(
-                    "--term-weights takes kNN,range,where-at,join[,shape[,margin]]");
+                    "--term-weights takes kNN,range,where,join[,shape[,margin]]");
         } else if (key == "--range-robustness")
             args.range_robustness = true;
         else if (key == "--no-baselines")
@@ -437,17 +437,16 @@ int main(int argc, char **argv) try {
 
     auto results =
         open_csv(args.out / "results.csv",
-                 "seed,share,arm,budget,knn_recall,range_f1,where_at_avg_hit,join_f1,"
-                 "where_at_within_radius,join_micro_f1,norm_knn,norm_range,norm_where_at,norm_join,"
+                 "seed,share,arm,budget,knn_recall,range_f1,where_avg_hit,join_f1,"
+                 "where_within_radius,join_micro_f1,norm_knn,norm_range,norm_where,norm_join,"
                  "J4,J_T,eval_s,norm_join_main,J_T4");
     auto floors =
-        open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_at_avg_hit,join_f1");
+        open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_avg_hit,join_f1");
     auto thresholds = open_csv(args.out / "thresholds.csv",
                                "seed,share,arm,eps_m,join_f1,norm_join,recall,teacher_threshold");
-    auto terms =
-        open_csv(args.out / "terms.csv",
-                 "seed,share,arm,teacher_knn,teacher_range,teacher_where_at,teacher_join,"
-                 "norm_knn,norm_range,norm_where_at,norm_join,teacher_shape,teacher_margin");
+    auto terms = open_csv(args.out / "terms.csv",
+                          "seed,share,arm,teacher_knn,teacher_range,teacher_where,teacher_join,"
+                          "norm_knn,norm_range,norm_where,norm_join,teacher_shape,teacher_margin");
     auto budgets = open_csv(args.out / "budgets.csv", "seed,share,arm,points,budget");
     auto timings = open_csv(args.out / "timings.csv", "seed,step,seconds");
     auto hashes = open_csv(args.out / "kept_hashes.csv", "seed,share,arm,hash");
@@ -530,10 +529,10 @@ int main(int argc, char **argv) try {
         timings << std::format("{},test_workloads,{:.2f}\n", seed, core::seconds_since(start));
 
         const auto test = test_workloads.view();
-        const auto &scoring = config.where_at_scoring;
+        const auto &scoring = config.where_scoring;
         const auto floor = evaluator::Evaluator(db, floor_db, test, scoring).evaluate().scores;
         floors << std::format("{},{},{},{},{}\n", seed, floor.knn.recall_at_k, floor.range_f1,
-                              floor.where_at.average_hit, floor.join.f1);
+                              floor.where.average_hit, floor.join.f1);
         std::vector<double> other_floor;
         for (const auto &workload : other_joins)
             other_floor.push_back(evaluator::evaluate_join(floor_db, workload).f1);
@@ -554,17 +553,16 @@ int main(int argc, char **argv) try {
                 return evaluator::normalize(teacher_metrics[t], teacher_floors[t]);
             };
             // J_T without the query-free terms: the training counterpart of J4
-            const double j_t4 =
-                (norm(teacher::Objective::Knn) + norm(teacher::Objective::Range) +
-                 norm(teacher::Objective::WhereAt) + norm(teacher::Objective::Join)) /
-                4.0;
+            const double j_t4 = (norm(teacher::Objective::Knn) + norm(teacher::Objective::Range) +
+                                 norm(teacher::Objective::Where) + norm(teacher::Objective::Join)) /
+                                4.0;
             results << std::format(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed, arm.share,
                 arm.name, allocation::total_budget(db, arm.share), scores.knn.recall_at_k,
-                scores.range_f1, scores.where_at.average_hit, scores.join.f1,
-                scores.where_at.within_radius, scores.join.micro_f1, normalized.knn,
-                normalized.range, normalized.where_at, normalized.join, normalized.combined,
-                arm.j_t, core::seconds_since(start), normalized.join_f1, j_t4);
+                scores.range_f1, scores.where.average_hit, scores.join.f1,
+                scores.where.within_radius, scores.join.micro_f1, normalized.knn, normalized.range,
+                normalized.where, normalized.join, normalized.combined, arm.j_t,
+                core::seconds_since(start), normalized.join_f1, j_t4);
 
             for (std::size_t k = 0; k < other_joins.size(); ++k) {
                 const auto &workload = other_joins[k];
@@ -577,10 +575,10 @@ int main(int argc, char **argv) try {
             }
             terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
                                  arm.name, norm(teacher::Objective::Knn),
-                                 norm(teacher::Objective::Range), norm(teacher::Objective::WhereAt),
+                                 norm(teacher::Objective::Range), norm(teacher::Objective::Where),
                                  norm(teacher::Objective::Join), normalized.knn, normalized.range,
-                                 normalized.where_at, normalized.join,
-                                 norm(teacher::Objective::Shape), norm(teacher::Objective::Margin));
+                                 normalized.where, normalized.join, norm(teacher::Objective::Shape),
+                                 norm(teacher::Objective::Margin));
             if (rr_suites) {
                 const auto seg = evaluate_seg_range(compressed, rr_suites->seg1k);
                 const double f500 =
