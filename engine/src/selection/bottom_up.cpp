@@ -64,7 +64,7 @@ std::vector<std::size_t> simplify_impl(const core::TrajectoryView &trajectory,
     for (std::size_t i = 0; i < n; ++i)
         points[i] = {.prev = i - 1, .next = i + 1};
 
-    std::vector<bool> kept_indices(n, true);
+    std::vector<char> keep(n, 1);
     std::vector<std::size_t> versions(n, 0);
     std::size_t kept_points = n;
 
@@ -75,12 +75,12 @@ std::vector<std::size_t> simplify_impl(const core::TrajectoryView &trajectory,
     while (kept_points > points_to_keep && !heap.empty()) {
         const Removal top = heap.top();
         heap.pop();
-        if (!kept_indices[top.index] || top.version != versions[top.index])
+        if (!keep[top.index] || top.version != versions[top.index])
             continue;
 
         const std::size_t prev = points[top.index].prev;
         const std::size_t next = points[top.index].next;
-        kept_indices[top.index] = false;
+        keep[top.index] = 0;
         points[prev].next = next;
         points[next].prev = prev;
         kept_points--;
@@ -99,13 +99,13 @@ std::vector<std::size_t> simplify_impl(const core::TrajectoryView &trajectory,
         }
     }
 
-    std::vector<std::size_t> simplified_trajectory;
-    simplified_trajectory.reserve(kept_points);
+    std::vector<std::size_t> indices;
+    indices.reserve(kept_points);
     for (std::size_t i = 0; i < n; ++i) {
-        if (kept_indices[i])
-            simplified_trajectory.push_back(i);
+        if (keep[i])
+            indices.push_back(i);
     }
-    return simplified_trajectory;
+    return indices;
 }
 
 } // namespace

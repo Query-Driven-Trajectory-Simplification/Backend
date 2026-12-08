@@ -1,8 +1,3 @@
-set(FETCHCONTENT_FULLY_DISCONNECTED OFF)
-set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
-
-include(FetchContent)
-
 FetchContent_Declare(
     magic_enum
     URL https://github.com/Neargye/magic_enum/archive/refs/tags/v0.9.7.tar.gz
@@ -44,6 +39,7 @@ add_library(engine
     src/evaluator/combined.cpp
     src/teacher/workloads.cpp
     src/teacher/objective.cpp
+    src/teacher/states.cpp
     src/teacher/curves.cpp
     src/teacher/greedy.cpp
     src/teacher/teacher.cpp

@@ -61,7 +61,7 @@ std::vector<std::size_t> half_indices(std::size_t size, std::uint64_t seed,
 }
 
 SimplifyResult simplify_database(const core::TrajectoryDb &db, const StudentInputs &input_ctx,
-                                 std::size_t total_budget, const StudentModel &model) {
+                                 const StudentModel &model, std::size_t total_budget) {
     SimplifyResult result;
     auto start = std::chrono::steady_clock::now();
     const auto budgets = predict_budgets(input_ctx, model, total_budget);

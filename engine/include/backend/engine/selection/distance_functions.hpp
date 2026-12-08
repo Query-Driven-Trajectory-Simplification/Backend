@@ -13,7 +13,7 @@ double max_sed_squared(const core::TrajectoryView &trajectory, std::size_t first
 
 double max_ped_squared(const core::TrajectoryView &trajectory, std::size_t first, std::size_t last);
 
-// vector of direction from points k -> k +1, measured in [0, 2pi)
+// Vector of directions from points k -> k + 1, measured in [0, 2pi).
 std::vector<double> segment_headings(const core::TrajectoryView &trajectory);
 
 // Max circular angle, in radians, between the heading of first -> last and of each original segment

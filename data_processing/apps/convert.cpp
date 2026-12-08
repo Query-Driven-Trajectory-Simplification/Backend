@@ -1,10 +1,12 @@
 #include "backend/data/filters/filters.hpp"
+#include "backend/data/filters/minsize.hpp"
 #include "backend/data/readers/geolife.hpp"
+
 #include <arrow/api.h>
 #include <arrow/io/api.h>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -14,8 +16,6 @@
 namespace fs = std::filesystem;
 
 namespace {
-
-constexpr std::size_t kMinFilePoints = 100;
 
 struct Args {
     fs::path input;
@@ -81,14 +81,14 @@ arrow::Status convert(const fs::path &input, const fs::path &output) {
     const auto files = geolife::collect_plt_files(input);
     PointTableBuilder builder;
     std::size_t points = 0, stored_points = 0;
-    std::size_t trajectory_id = 0;
+    std::int32_t trajectory_id = 0;
 
     for (const auto &file : files) {
         auto segment = geolife::read_plt_file(file);
         if (!segment)
             return arrow::Status::IOError(segment.error());
 
-        if (segment->size() < kMinFilePoints) {
+        if (segment->size() < filters::kMinSize) {
             continue;
         }
 
@@ -96,7 +96,7 @@ arrow::Status convert(const fs::path &input, const fs::path &output) {
         auto filtered_segments = filters::apply_filters(std::move(*segment));
         for (const auto &filtered_segment : filtered_segments) {
             for (const auto &p : filtered_segment) {
-                ARROW_RETURN_NOT_OK(builder.append(static_cast<std::int32_t>(trajectory_id), p));
+                ARROW_RETURN_NOT_OK(builder.append(trajectory_id, p));
             }
             stored_points += filtered_segment.size();
             trajectory_id++;
@@ -113,14 +113,20 @@ arrow::Status convert(const fs::path &input, const fs::path &output) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-    auto path_arguments = parse_args(argc, argv);
-    if (!path_arguments) {
-        return 1;
-    }
+    try {
+        auto path_arguments = parse_args(argc, argv);
+        if (!path_arguments) {
+            return 1;
+        }
 
-    arrow::Status st = convert(path_arguments->input, path_arguments->output);
-    if (!st.ok()) {
-        std::cerr << st.ToString() << '\n';
+        arrow::Status st = convert(path_arguments->input, path_arguments->output);
+        if (!st.ok()) {
+            std::cerr << st.ToString() << '\n';
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << "convert: " << e.what() << '\n';
         return 1;
     }
 }

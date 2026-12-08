@@ -6,14 +6,14 @@
 #include "backend/engine/core/trajectory_db.hpp"
 
 TEST(Projection, OriginIsZero) {
-    const auto p = core::to_local_metres(core::origin_lat, core::origin_lon);
+    const auto p = core::to_local_metres(core::kOriginLat, core::kOriginLon);
     EXPECT_DOUBLE_EQ(p.x, 0.0);
     EXPECT_DOUBLE_EQ(p.y, 0.0);
 }
 
 TEST(Projection, HundredthOfDegreeInMetres) {
-    const auto north = core::to_local_metres(core::origin_lat + 0.01, core::origin_lon);
-    const auto east = core::to_local_metres(core::origin_lat, core::origin_lon + 0.01);
+    const auto north = core::to_local_metres(core::kOriginLat + 0.01, core::kOriginLon);
+    const auto east = core::to_local_metres(core::kOriginLat, core::kOriginLon + 0.01);
     EXPECT_NEAR(north.y, 1110.3, 1.0);
     EXPECT_DOUBLE_EQ(north.x, 0.0);
     EXPECT_NEAR(east.x, 854.6, 1.0);

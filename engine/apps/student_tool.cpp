@@ -6,6 +6,7 @@
 //   score-presets  Stage 2 labels: each preset scored by the teacher's own per-trajectory value
 //   eval           held-out J4 of the student, its parts, baselines and the teacher
 #include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/simplification.hpp"
 #include "backend/engine/core/timer.hpp"
@@ -34,7 +35,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -62,6 +62,8 @@ void write_raw(const std::filesystem::path &path, const std::vector<T> &values) 
     if (!values.empty())
         out.write(reinterpret_cast<const char *>(values.data()),
                   static_cast<std::streamsize>(values.size() * sizeof(T)));
+    if (!out)
+        throw std::runtime_error("write failed: " + path.string());
 }
 
 template <typename T> std::vector<T> read_raw(const std::filesystem::path &path) {
@@ -69,10 +71,13 @@ template <typename T> std::vector<T> read_raw(const std::filesystem::path &path)
     if (!in)
         throw std::runtime_error("cannot open for read: " + path.string());
     const auto byte_size = static_cast<std::size_t>(in.tellg());
+    if (byte_size % sizeof(T) != 0)
+        throw std::runtime_error("misaligned raw file size: " + path.string());
     in.seekg(0);
     std::vector<T> values(byte_size / sizeof(T));
-    if (!values.empty())
-        in.read(reinterpret_cast<char *>(values.data()), static_cast<std::streamsize>(byte_size));
+    if (!values.empty() &&
+        !in.read(reinterpret_cast<char *>(values.data()), static_cast<std::streamsize>(byte_size)))
+        throw std::runtime_error("read failed: " + path.string());
     return values;
 }
 
@@ -81,6 +86,8 @@ void save_kept_binary(const std::filesystem::path &path,
     if (path.has_parent_path())
         std::filesystem::create_directories(path.parent_path());
     std::ofstream out(path, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("cannot open kept binary for write: " + path.string());
     const std::uint64_t num_trajs = kept.size();
     out.write(reinterpret_cast<const char *>(&num_trajs), sizeof(num_trajs));
     for (const auto &traj_kept : kept) {
@@ -91,6 +98,8 @@ void save_kept_binary(const std::filesystem::path &path,
             out.write(reinterpret_cast<const char *>(&pt_idx), sizeof(pt_idx));
         }
     }
+    if (!out)
+        throw std::runtime_error("write failed for kept binary: " + path.string());
 }
 
 core::KeptPointsPerTrajectory load_kept_binary(const std::filesystem::path &path) {
@@ -98,15 +107,18 @@ core::KeptPointsPerTrajectory load_kept_binary(const std::filesystem::path &path
     if (!in)
         throw std::runtime_error("cannot open kept binary: " + path.string());
     std::uint64_t num_trajs = 0;
-    in.read(reinterpret_cast<char *>(&num_trajs), sizeof(num_trajs));
+    if (!in.read(reinterpret_cast<char *>(&num_trajs), sizeof(num_trajs)))
+        throw std::runtime_error("truncated kept binary header: " + path.string());
     core::KeptPointsPerTrajectory kept(num_trajs);
     for (std::uint64_t i = 0; i < num_trajs; ++i) {
         std::uint32_t count = 0;
-        in.read(reinterpret_cast<char *>(&count), sizeof(count));
+        if (!in.read(reinterpret_cast<char *>(&count), sizeof(count)))
+            throw std::runtime_error("truncated kept binary count: " + path.string());
         kept[i].resize(count);
         for (std::uint32_t j = 0; j < count; ++j) {
             std::uint32_t pt_idx = 0;
-            in.read(reinterpret_cast<char *>(&pt_idx), sizeof(pt_idx));
+            if (!in.read(reinterpret_cast<char *>(&pt_idx), sizeof(pt_idx)))
+                throw std::runtime_error("truncated kept binary index: " + path.string());
             kept[i][j] = pt_idx;
         }
     }
@@ -217,7 +229,7 @@ void validate_kept(const core::KeptPointsPerTrajectory &kept, const core::Trajec
         if (traj_kept.size() < std::min<std::size_t>(2, traj_len) || traj_kept.size() > traj_len)
             throw std::runtime_error(
                 std::format("traj {} invalid budget {} (n={})", i, traj_kept.size(), traj_len));
-        if (traj_kept.front() != 0 || traj_kept.back() != traj_len - 1)
+        if (traj_len > 0 && (traj_kept.front() != 0 || traj_kept.back() != traj_len - 1))
             throw std::runtime_error(std::format("traj {} missing endpoints", i));
         for (std::size_t j = 1; j < traj_kept.size(); ++j)
             if (traj_kept[j] <= traj_kept[j - 1])
@@ -286,7 +298,12 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
         {"range_index_ms", input_ctx.range_ms},
         {"feature_ms", input_ctx.feature_ms},
     };
-    std::ofstream(args.out_dir / "meta.json") << meta.dump(2) << '\n';
+    {
+        std::ofstream meta_out(args.out_dir / "meta.json");
+        meta_out << meta.dump(2) << '\n';
+        if (!meta_out)
+            throw std::runtime_error("write failed: " + (args.out_dir / "meta.json").string());
+    }
     std::cerr << std::format("Exported {} trajs x {} feats\n", input_ctx.features.num_trajs,
                              input_ctx.features.feature_names.size());
 
@@ -337,7 +354,12 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
     const auto presets = preset_grid();
     const std::size_t num_presets = presets.size();
     std::filesystem::create_directories(args.out_dir);
-    std::ofstream(args.out_dir / "presets.json") << nlohmann::json(presets).dump(2) << '\n';
+    {
+        std::ofstream presets_out(args.out_dir / "presets.json");
+        presets_out << nlohmann::json(presets).dump(2) << '\n';
+        if (!presets_out)
+            throw std::runtime_error("write failed: " + (args.out_dir / "presets.json").string());
+    }
 
     const auto input_ctx =
         student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
@@ -487,7 +509,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         double unseen_sum = 0.0;
         for (std::size_t idx = 0; idx < unseen_joins.size(); ++idx) {
             const double f1 = evaluator::evaluate_join(simplified_db, unseen_joins[idx]).f1;
-            unseen_sum += (f1 - unseen_floors[idx]) / (1.0 - unseen_floors[idx]);
+            unseen_sum += evaluator::normalize(f1, unseen_floors[idx]);
         }
         const double unseen_join = unseen_sum / static_cast<double>(unseen_joins.size());
 
@@ -522,8 +544,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
 
     for (double share : config.budget_shares) {
         const std::size_t total_budget = allocation::total_budget(db, share);
-        const auto equal = allocation::create_trajectory_budgets(
-            db, allocation::AllocatorType::SizeProportional, total_budget, 0.0);
+        const auto equal = allocation::proportional_budget(db, total_budget, 0.0);
 
         {
             auto [kept, ms] = timed([&] { return rdp_at(db, equal); });
@@ -552,7 +573,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                 const auto raw = read_raw<std::uint32_t>(rdp_path);
                 teacher_rdp_budgets.emplace(raw.begin(), raw.end());
             }
-            if (teacher_kept && teacher_kept->size() != db.size())
+            if ((teacher_kept && teacher_kept->size() != db.size()) ||
+                (teacher_rdp_budgets && teacher_rdp_budgets->size() != db.size()))
                 throw std::runtime_error("teacher export is for a different database");
         }
 
@@ -582,7 +604,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             }
             if (name == "S1") {
                 // The student through its own inference call; its time is all of inference
-                const auto out = student::simplify_database(db, input_ctx, total_budget, *model);
+                const auto out = student::simplify_database(db, input_ctx, *model, total_budget);
                 report("STUDENT", share, total_budget, out.kept,
                        input_ctx.ms() + out.ml_ms + out.decode_ms);
                 if (args.export_dir) {

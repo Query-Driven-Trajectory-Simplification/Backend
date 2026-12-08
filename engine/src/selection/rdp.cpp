@@ -10,10 +10,7 @@ namespace selection::rdp {
 
 namespace {
 
-// https://www.youtube.com/watch?v=SbVXh5VtxKw
-// Great vid for Ramer-Douglas-Peucker
-// The implementation uses max-prio queue with fixed point budget instead of standard epsilon error
-// like in vid.
+// Budget-constrained Ramer-Douglas-Peucker using a max-priority queue over segment errors.
 
 struct Split {
     double error;

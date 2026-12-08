@@ -16,8 +16,8 @@ namespace {
 
 struct Point {
     std::int64_t t;
-    double lat = core::origin_lat;
-    double lon = core::origin_lon;
+    double lat = core::kOriginLat;
+    double lon = core::kOriginLon;
 };
 
 core::TrajectoryDb make_db(const std::vector<std::vector<Point>> &trajectories) {
@@ -79,9 +79,9 @@ TEST(RangeQueries, ReturnsEachMatchingTrajectoryOnceInOrder) {
 
 TEST(RangeQueries, TrajectoryFullyInsideMatches) {
     const auto db = make_db({{
-        {0, core::origin_lat + 0.0005},
-        {10, core::origin_lat, core::origin_lon + 0.0005},
-        {20, core::origin_lat - 0.0005, core::origin_lon - 0.0005},
+        {0, core::kOriginLat + 0.0005},
+        {10, core::kOriginLat, core::kOriginLon + 0.0005},
+        {20, core::kOriginLat - 0.0005, core::kOriginLon - 0.0005},
     }});
     EXPECT_EQ(query::range(db, origin_box(0, 100)), Indices{0});
 }
@@ -89,8 +89,8 @@ TEST(RangeQueries, TrajectoryFullyInsideMatches) {
 TEST(RangeQueries, OverlappingBoundingBoxWithoutPointsInsideIsOut) {
     // Diagonal across the box: its bounding box covers the box, but neither point is inside
     const auto db = make_db({{
-        {0, core::origin_lat - 0.002, core::origin_lon - 0.002},
-        {10, core::origin_lat + 0.002, core::origin_lon + 0.002},
+        {0, core::kOriginLat - 0.002, core::kOriginLon - 0.002},
+        {10, core::kOriginLat + 0.002, core::kOriginLon + 0.002},
     }});
     EXPECT_TRUE(query::range(db, origin_box(0, 100)).empty());
 }
@@ -108,7 +108,7 @@ TEST(RangeQueries, SkipsEmptyTrajectories) {
 TEST(RangeQueries, ReferenceIsTheRangeOfTheOriginal) {
     std::vector<std::vector<Point>> trajectories;
     for (std::int64_t i = 0; i < 30; ++i)
-        trajectories.push_back({{i * 100, core::origin_lat + i * 0.001}, {i * 100 + 10}});
+        trajectories.push_back({{i * 100, core::kOriginLat + i * 0.001}, {i * 100 + 10}});
     const auto db = make_db(trajectories);
     const auto workload = query::generate_range_queries(db, {50, 1000, 3600, 5, 20, 7});
     ASSERT_FALSE(workload.queries.empty());
@@ -167,7 +167,7 @@ TEST(RangeQueries, UsesEachPointOnceAcrossManyBatches) {
 TEST(RangeQueries, Reproducible) {
     std::vector<std::vector<Point>> trajectories;
     for (std::int64_t i = 0; i < 30; ++i)
-        trajectories.push_back({{i * 100, core::origin_lat + i * 0.001}, {i * 100 + 10}});
+        trajectories.push_back({{i * 100, core::kOriginLat + i * 0.001}, {i * 100 + 10}});
     const auto db = make_db(trajectories);
     const auto a = query::generate_range_queries(db, {20, 1000, 3600, 5, 20, 3});
     const auto b = query::generate_range_queries(db, {20, 1000, 3600, 5, 20, 3});

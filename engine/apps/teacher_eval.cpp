@@ -2,6 +2,7 @@
 // workloads, built only after every arm is done. Settings come from the --config JSON; flags
 // override parts of it. Writes CSVs to --out; summarise with teacher_stats.py.
 #include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/simplification.hpp"
 #include "backend/engine/core/timer.hpp"
@@ -65,10 +66,23 @@ template <typename T> std::vector<T> parse_list(const std::string &text) {
     std::vector<T> items;
     std::stringstream stream(text);
     for (std::string item; std::getline(stream, item, ',');) {
-        if constexpr (std::is_same_v<T, std::string>)
+        if constexpr (std::is_same_v<T, std::string>) {
             items.push_back(item);
-        else
-            items.push_back(static_cast<T>(std::stod(item)));
+        } else if constexpr (std::is_same_v<T, std::uint64_t>) {
+            if (!item.empty() && item.front() == '-')
+                throw std::invalid_argument("expected non-negative integer, got: " + item);
+            std::size_t pos = 0;
+            const auto value = std::stoull(item, &pos);
+            if (pos != item.size())
+                throw std::invalid_argument("invalid integer: " + item);
+            items.push_back(static_cast<std::uint64_t>(value));
+        } else {
+            std::size_t pos = 0;
+            const double value = std::stod(item, &pos);
+            if (pos != item.size())
+                throw std::invalid_argument("invalid number: " + item);
+            items.push_back(static_cast<T>(value));
+        }
     }
     return items;
 }
@@ -166,8 +180,7 @@ std::vector<Arm> baseline_arms(const core::TrajectoryDb &db, std::span<const dou
     for (const double share : shares) {
         const auto budget = allocation::total_budget(db, share);
         auto geometric = [&](double alpha) {
-            return allocation::create_trajectory_budgets(
-                db, allocation::AllocatorType::SizeProportional, budget, alpha);
+            return allocation::proportional_budget(db, budget, alpha);
         };
         const auto equal = geometric(0.0);
         arms.push_back({"RDP_GLOBAL",
@@ -352,12 +365,15 @@ SegRangeScores evaluate_seg_range(const core::TrajectoryDb &db,
 query::RangeWorkload generate_gaussian_range(const core::TrajectoryDb &db,
                                              const query::RangeConfig &cfg, std::uint64_t seed) {
     query::RangeWorkload out;
+    if (db.size() == 0)
+        return out;
     out.queries.reserve(cfg.query_count);
     std::mt19937_64 rng(seed);
     std::uniform_int_distribution<std::size_t> pick_traj(0, db.size() - 1);
     std::normal_distribution<double> shift(0.0, 1500.0);
     const double half = 0.5 * cfg.box_size_m;
-    const std::int64_t half_w = cfg.window_seconds / 2;
+    const std::int64_t before = cfg.window_seconds / 2;
+    const std::int64_t after = cfg.window_seconds - before;
     const std::size_t max_tries = cfg.query_count * 40;
     for (std::size_t tries = 0; tries < max_tries && out.queries.size() < cfg.query_count;
          ++tries) {
@@ -370,7 +386,7 @@ query::RangeWorkload generate_gaussian_range(const core::TrajectoryDb &db,
         const double cy = t.y[p] + shift(rng);
         const std::int64_t ct = t.t[p];
         const query::RangeBox box{cx - half, cx + half,   cy - half,
-                                  cy + half, ct - half_w, ct + half_w};
+                                  cy + half, ct - before, ct + after};
         auto ref = query::range(db, box);
         if (ref.size() >= cfg.min_results)
             out.queries.push_back({box, std::move(ref)});
@@ -535,7 +551,7 @@ int main(int argc, char **argv) try {
             // The teacher's own estimate of each metric, next to the test's
             const auto &teacher_metrics = *arm.metrics;
             auto norm = [&](teacher::Objective::Term t) {
-                return (teacher_metrics[t] - teacher_floors[t]) / (1.0 - teacher_floors[t]);
+                return evaluator::normalize(teacher_metrics[t], teacher_floors[t]);
             };
             // J_T without the query-free terms: the training counterpart of J4
             const double j_t4 =
@@ -554,10 +570,10 @@ int main(int argc, char **argv) try {
                 const auto &workload = other_joins[k];
                 const auto join_scores = evaluator::evaluate_join(compressed, workload);
                 const bool teacher_threshold = trained_on(config, workload.eps_m);
-                thresholds << std::format(
-                    "{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name, workload.eps_m,
-                    join_scores.f1, (join_scores.f1 - other_floor[k]) / (1.0 - other_floor[k]),
-                    join_scores.recall, teacher_threshold ? 1 : 0);
+                thresholds << std::format("{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
+                                          workload.eps_m, join_scores.f1,
+                                          evaluator::normalize(join_scores.f1, other_floor[k]),
+                                          join_scores.recall, teacher_threshold ? 1 : 0);
             }
             terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
                                  arm.name, norm(teacher::Objective::Knn),
@@ -573,16 +589,16 @@ int main(int argc, char **argv) try {
                     evaluator::evaluate_range(compressed, rr_suites->pt2k.queries).f1;
                 const double fg =
                     evaluator::evaluate_range(compressed, rr_suites->gauss1k.queries).f1;
-                auto norm_r = [](double v, double flr) { return (v - flr) / (1.0 - flr); };
                 range_robustness << std::format(
                     "{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.4f},"
                     "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},"
                     "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f}\n",
                     seed, arm.share, arm.name, scores.range_f1,
-                    norm_r(scores.range_f1, rr_suites->flr_pt1k), seg.f1,
-                    norm_r(seg.f1, rr_suites->flr_seg1k), seg.recall, seg.precision, seg.mean_fp,
-                    f500, norm_r(f500, rr_suites->flr_pt500), f2k, norm_r(f2k, rr_suites->flr_pt2k),
-                    fg, norm_r(fg, rr_suites->flr_gauss1k), rr_suites->flr_pt1k,
+                    evaluator::normalize(scores.range_f1, rr_suites->flr_pt1k), seg.f1,
+                    evaluator::normalize(seg.f1, rr_suites->flr_seg1k), seg.recall, seg.precision,
+                    seg.mean_fp, f500, evaluator::normalize(f500, rr_suites->flr_pt500), f2k,
+                    evaluator::normalize(f2k, rr_suites->flr_pt2k), fg,
+                    evaluator::normalize(fg, rr_suites->flr_gauss1k), rr_suites->flr_pt1k,
                     rr_suites->flr_seg1k, rr_suites->flr_pt500, rr_suites->flr_pt2k,
                     rr_suites->flr_gauss1k);
                 range_robustness.flush();

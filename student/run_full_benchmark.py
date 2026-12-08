@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STUDENT_TOOL = ROOT / "build-release/engine/student_tool"
 
 
-def run_cpp(*args: str) -> None:
+def run_cpp(*args: object) -> None:
     cmd = [str(STUDENT_TOOL), *map(str, args)]
     print(f"  $ {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, cwd=ROOT, check=True)

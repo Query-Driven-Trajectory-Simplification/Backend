@@ -84,6 +84,11 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
                                                 std::span<const float> log_anchors) {
     const std::size_t num_trajs = lengths.size();
     const std::size_t num_anchors = log_anchors.size();
+    if (num_anchors < 2)
+        throw std::invalid_argument("discrete_water_filling: need at least 2 anchors");
+    if (marginal_curves.size() != num_trajs * num_anchors)
+        throw std::invalid_argument(
+            "discrete_water_filling: marginal_curves size does not match lengths * anchors");
     const auto anchor_steps = compute_anchor_steps(log_anchors);
 
     const double eta_star = bisect_water_level(
@@ -118,8 +123,9 @@ std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal
             throw std::runtime_error("discrete_water_filling could not satisfy total_budget");
         std::nth_element(
             remainders.begin(), remainders.begin() + static_cast<std::ptrdiff_t>(missing),
-            remainders.end(),
-            [](const Remainder &lhs, const Remainder &rhs) { return lhs.frac > rhs.frac; });
+            remainders.end(), [](const Remainder &lhs, const Remainder &rhs) {
+                return lhs.frac > rhs.frac || (lhs.frac == rhs.frac && lhs.traj_idx < rhs.traj_idx);
+            });
         for (std::size_t k = 0; k < missing; ++k)
             budgets[remainders[k].traj_idx] += 1;
         current_sum += missing;

@@ -1,9 +1,9 @@
 #pragma once
 
+#include "backend/engine/core/trajectory_db.hpp"
+
 #include <cstddef>
 #include <vector>
-
-#include "backend/engine/core/trajectory_db.hpp"
 
 namespace allocation {
 

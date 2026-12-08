@@ -8,7 +8,7 @@
 
 namespace selection {
 
-// SED, BOTTOM_UP_PED and BOTTOM_UP_DAD = buttom up min-max distance
+// SED, BOTTOM_UP_PED, BOTTOM_UP_DAD, and BOTTOM_UP_PED_GLOBAL use bottom-up min-max simplification.
 enum class AlgorithmType {
     RDP,
     SED,
@@ -19,8 +19,8 @@ enum class AlgorithmType {
     BOTTOM_UP_PED_GLOBAL
 };
 
-std::vector<std::size_t> simplify_trajectory(const core::TrajectoryView &, AlgorithmType,
-                                             std::size_t);
+std::vector<std::size_t> simplify_trajectory(const core::TrajectoryView &trajectory,
+                                             AlgorithmType algorithm, std::size_t points_to_keep);
 
 // Simplifies every trajectory, trajectory i keeping budgets[i] points
 core::Simplification simplify_database(const core::TrajectoryDb &trajectories,

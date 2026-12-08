@@ -10,7 +10,7 @@ namespace selection::distance {
 
 namespace {
 
-// Heading of a -> b in [0, 2 pi); atan2(0, 0) = 0 for repeated points
+// Heading of (dx, dy) in [0, 2pi); atan2(0, 0) = 0 for repeated points.
 double heading(double dx, double dy) {
     const double angle = std::atan2(dy, dx);
     return angle >= 0.0 ? angle : 2.0 * std::numbers::pi + angle;

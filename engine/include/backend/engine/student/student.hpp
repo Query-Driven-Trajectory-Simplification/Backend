@@ -10,7 +10,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 #include <vector>
 
 namespace student {
@@ -47,6 +46,6 @@ struct SimplifyResult {
 
 // Stage 1, Stage 2, selector. Total inference time is input_ctx.ms() + ml_ms + decode_ms
 SimplifyResult simplify_database(const core::TrajectoryDb &db, const StudentInputs &input_ctx,
-                                 std::size_t total_budget, const StudentModel &model);
+                                 const StudentModel &model, std::size_t total_budget);
 
 } // namespace student

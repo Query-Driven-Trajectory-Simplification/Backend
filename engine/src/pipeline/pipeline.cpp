@@ -1,5 +1,6 @@
 #include "backend/engine/pipeline/pipeline.hpp"
 #include "backend/engine/allocation/budget_allocator.hpp"
+#include "backend/engine/allocation/size_proportional.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/io/workload_export.hpp"
@@ -18,12 +19,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
 #include <format>
 #include <iostream>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -162,8 +161,7 @@ void run(const Config &config) {
         for (const double alpha : config.allocation_alphas) {
             double allocation_seconds = 0;
             const auto budgets = timed(allocation_seconds, [&] {
-                return allocation::create_trajectory_budgets(
-                    database, allocation::AllocatorType::SizeProportional, budget, alpha);
+                return allocation::proportional_budget(database, budget, alpha);
             });
             for (const auto algorithm : config.algorithms) {
                 if (algorithm == selection::AlgorithmType::RDP_GLOBAL ||

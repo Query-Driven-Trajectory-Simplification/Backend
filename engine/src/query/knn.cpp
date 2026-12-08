@@ -280,10 +280,10 @@ std::vector<std::pair<std::size_t, double>> continuous_knn(const core::Trajector
 } // namespace
 
 double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b) {
-    const double upper = discrete_frechet_distance(a, b);
-    if (!std::isfinite(upper))
-        return upper;
-    const double squared_upper = upper * upper;
+    const double squared_upper = squared_greedy_upper_bound(a, b);
+    if (!std::isfinite(squared_upper))
+        return std::numeric_limits<double>::infinity();
+    const double upper = std::sqrt(squared_upper);
     const double lower = std::sqrt(
         std::max({squared_endpoint_lower_bound(a, b), squared_box_extent_lower_bound(a, b),
                   squared_directed_hausdorff(a, b, squared_upper),
@@ -291,12 +291,12 @@ double knn_distance(const core::TrajectoryView &a, const core::TrajectoryView &b
     return continuous_rank_distance(a, b, std::min(lower, upper), upper);
 }
 
-std::vector<std::size_t> knn(const core::TrajectoryDb &trajectory_db,
-                             const core::TrajectoryView &query_trajectory, std::size_t k) {
+std::vector<std::size_t> knn(const core::TrajectoryDb &trajectories,
+                             const core::TrajectoryView &query, std::size_t k) {
     if (k == 0) {
         throw std::invalid_argument("knn: k = 0, no neighbors");
     }
-    const auto ranked = knn_with_distances(trajectory_db, query_trajectory, k);
+    const auto ranked = knn_with_distances(trajectories, query, k);
     std::vector<std::size_t> result(ranked.size());
     for (std::size_t i = 0; i < ranked.size(); ++i)
         result[i] = ranked[i].first;
@@ -304,13 +304,12 @@ std::vector<std::size_t> knn(const core::TrajectoryDb &trajectory_db,
 }
 
 std::vector<std::pair<std::size_t, double>>
-knn_with_distances(const core::TrajectoryDb &trajectory_db,
-                   const core::TrajectoryView &query_trajectory, std::size_t k,
-                   const KnownDistance &known) {
+knn_with_distances(const core::TrajectoryDb &trajectories, const core::TrajectoryView &query,
+                   std::size_t k, const KnownDistance &known) {
     if (k == 0) {
         throw std::invalid_argument("knn: k = 0, no neighbors");
     }
-    return continuous_knn(trajectory_db, query_trajectory, k, known);
+    return continuous_knn(trajectories, query, k, known);
 }
 
 KnnWorkload generate_knn_queries(const core::TrajectoryDb &original,

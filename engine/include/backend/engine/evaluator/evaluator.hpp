@@ -27,7 +27,7 @@ struct Workloads {
 
 struct Scoretable {
     KnnScores knn;
-    double range_recall;
+    double range_recall = std::numeric_limits<double>::quiet_NaN();
     WhereAtScores where_at;
     JoinScores join;
     double range_f1 = std::numeric_limits<double>::quiet_NaN();
@@ -35,7 +35,7 @@ struct Scoretable {
 };
 
 struct EvaluationResult {
-    Scoretable scores;
+    ScoreTable scores;
     std::vector<KnnAnswer> knn;
     std::vector<std::vector<std::int32_t>> range;
     std::vector<JoinPair> join;

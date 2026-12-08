@@ -32,7 +32,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-This produces `build/data_processing/convert` and `build/engine/run`.
+This produces `build/data_processing/convert`, `build/engine/run`, `build/engine/teacher_eval`, and `build/engine/student_tool`.
 
 ## Data
 
@@ -62,18 +62,21 @@ Run from the repository root, since paths in the config are relative to it:
 ./build/engine/run engine/configs/geolife.json
 ```
 
-Results are printed to stdout.
+Results are printed to stdout and, when `export_results` is `true`, exported as Parquet files under `export_dir`.
 
 ### Config
 
 `data_path` is the only key without a default and must be set. Any other key can be left out,
 and it then falls back to its default. [engine/configs/geolife.json](engine/configs/geolife.json) and
-the files it includes set every key. `include` lists files, relative to the config, whose keys
-are added to it. A key may be set in only one file.
+the files it includes configure the GeoLife experiments (optional keys like `teacher.extra_join_eps_m`
+and `student.rb_passes` use their defaults unless specified). `include` lists files, relative to the
+config, whose keys are added to it. A key may be set in only one file.
 
 | Key | Meaning |
 | --- | --- |
 | `data_path` | Parquet file produced by `convert` |
+| `export_results` | Whether to write simplified trajectories and query results to Parquet (`false` by default) |
+| `export_dir` | Output directory when `export_results` is `true` |
 | `seed` | Seed for all random sampling |
 | `budget_shares` | Share of interior points to retain after reserving every endpoint: `B = 2T + round(share × (P − 2T))`. Report `B/P` for total retention |
 | `split` | `type` (`Random` or `Time`) and `query_percentage` held out for queries |
@@ -84,6 +87,8 @@ are added to it. A key may be set in only one file.
 | `where_at_scoring` | Tolerance range (m) for the primary average-hit score, and the hit radius (m) for the within-radius diagnostic |
 | `join` | Threshold `eps_m` (m) and `query_count` (`0` = every trajectory in the query split) for held-out similarity join under continuous Fréchet distance. `score_eps_m` lists additional thresholds averaged into the combined score's join term |
 | `allocation_alphas` | Allocation exponents to test: budgets follow size^α (`1` = size-proportional, `0` = equal). Exports for α ≠ 1 get an `_a<α>` suffix |
+| `teacher` | Offline teacher settings (`enabled`, `cache_dir`, `arms`, `range_query_count`, `extra_join_eps_m`, `term_weights`) |
+| `student` | Student training/selector settings (`rb_passes`, `train_shares`) |
 
 `RDP_GLOBAL` is database-wide top-down PED: reserve endpoints, then repeatedly split the
 segment with the largest perpendicular error anywhere in the database. It uses no query
@@ -123,12 +128,12 @@ data_processing/        Raw GeoLife -> Parquet
 └── filters/            Cleaning filters (bounding box, time gaps, duplicates, min size)
 
 engine/                 Simplification and evaluation
-├── apps/run.cpp        Entry point
+├── apps/               CLI tools (run, teacher_eval, student_tool, teacher_stats.py)
 ├── configs/            Experiment configs
 ├── core/               Trajectory database, projection, interpolation
-├── io/                 Parquet loading
-├── split/              Train/query split
-├── selection/          Simplification algorithms (RDP, SED, UNIFORM)
+├── io/                 Parquet loading and workload/result export
+├── split/              Database/query split
+├── selection/          Simplification algorithms (RDP, SED, UNIFORM, Bottom-Up PED/DAD, global PED)
 ├── allocation/         Distributing the point budget across trajectories
 ├── query/              Query workload generation (kNN, range, where-at, join)
 ├── evaluator/          Scoring simplified data against the original
@@ -139,4 +144,4 @@ engine/                 Simplification and evaluation
 student/                Python training scripts for the student model
 ```
 
-Each engine module has its header in `include/backend/engine/<module>/` and its source in `src/<module>/`.
+Module headers live in `include/backend/data/<module>/` or `include/backend/engine/<module>/`, with sources under `src/<module>/`.

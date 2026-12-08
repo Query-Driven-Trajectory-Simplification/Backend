@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 
 namespace student {
@@ -16,6 +17,8 @@ namespace student {
 namespace {
 
 using detail::SegmentScores;
+
+constexpr double kMinPolishGain = 1e-9;
 
 bool needs_search(std::size_t traj_len, std::size_t pool_size, std::size_t budget) {
     bool valid_budget = budget > 2 && budget < traj_len;
@@ -25,18 +28,16 @@ bool needs_search(std::size_t traj_len, std::size_t pool_size, std::size_t budge
 
 std::vector<std::size_t> trivial_selection(std::size_t traj_len, std::span<const std::size_t> pool,
                                            std::size_t budget) {
-
-    if (budget >= traj_len) {
-        std::vector<std::size_t> all_indices(traj_len);
+    if (budget >= traj_len || traj_len <= 1) {
+        std::vector<std::size_t> all_indices(std::min(traj_len, budget));
         std::ranges::iota(all_indices.begin(), all_indices.end(), std::size_t{0});
         return all_indices;
     }
 
-    if (budget <= 2 || pool.size() <= 2)
+    if (budget <= 2)
         return std::vector<std::size_t>{0, traj_len - 1};
 
-    // case: budget is larger than pool, moves all pool indices into kept, and then takes from
-    // original
+    // Budget is at least as large as the pool: keep all pool indices and fill from the original.
     std::vector<std::size_t> kept_indices(pool.begin(), pool.end());
     for (std::size_t idx = 1; idx + 1 < traj_len && kept_indices.size() < budget; ++idx)
         if (!std::ranges::binary_search(pool, idx))
@@ -60,18 +61,18 @@ struct SelectionState {
             prepared.where_at.first_at_or_after, shape, start_pos, end_pos);
     }
     void add_cover(std::size_t pool_pos) {
-        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
-            cover_counts[unit_id] += 1;
+        for (std::uint16_t box_id : prepared.range.boxes_covered_by[pool_pos])
+            cover_counts[box_id] += 1;
     }
     void remove_cover(std::size_t pool_pos) {
-        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
-            cover_counts[unit_id] -= 1;
+        for (std::uint16_t box_id : prepared.range.boxes_covered_by[pool_pos])
+            cover_counts[box_id] -= 1;
     }
     double range_gain_if_added(std::size_t pool_pos) const {
         double gain = 0.0;
-        for (std::uint16_t unit_id : prepared.range.boxes_covered_by[pool_pos])
-            if (cover_counts[unit_id] == 0)
-                gain += prepared.range.box_weight[unit_id];
+        for (std::uint16_t box_id : prepared.range.boxes_covered_by[pool_pos])
+            if (cover_counts[box_id] == 0)
+                gain += prepared.range.box_weight[box_id];
         return gain;
     }
 };
@@ -89,7 +90,7 @@ void greedy_insert(SelectionState &state, std::size_t budget, const SelectorWeig
     // w_rng * range_gain. Per segment, 3 candidates are tried: max PED, max SED, and best range
     // gain
     while (kept_positions.size() < budget) {
-        double best_gain = -1e18;
+        double best_gain = -std::numeric_limits<double>::infinity();
         std::size_t best_seg = 0;
         std::size_t best_pos = 0;
 
@@ -231,7 +232,7 @@ void polish_knots(SelectionState &state, const SelectorWeights &weights) {
                     if (cand_pos <= left_pos || cand_pos >= right_pos || cand_pos == best_pos)
                         continue;
                     const double score = eval_knot_position(cand_pos);
-                    if (score > best_score + 1e-9) {
+                    if (score > best_score + kMinPolishGain) {
                         best_score = score;
                         best_pos = cand_pos;
                     }
@@ -241,7 +242,7 @@ void polish_knots(SelectionState &state, const SelectorWeights &weights) {
                     bool improved = false;
                     if (best_pos > left_pos + step) {
                         const double score = eval_knot_position(best_pos - step);
-                        if (score > best_score + 1e-9) {
+                        if (score > best_score + kMinPolishGain) {
                             best_score = score;
                             best_pos -= step;
                             improved = true;
@@ -249,7 +250,7 @@ void polish_knots(SelectionState &state, const SelectorWeights &weights) {
                     }
                     if (best_pos + step < right_pos) {
                         const double score = eval_knot_position(best_pos + step);
-                        if (score > best_score + 1e-9) {
+                        if (score > best_score + kMinPolishGain) {
                             best_score = score;
                             best_pos += step;
                             improved = true;

@@ -1,8 +1,6 @@
 #pragma once
 
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/query/frechet_helper.hpp"
-#include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
 #include "backend/engine/query/where_at_query.hpp"
 
@@ -45,7 +43,7 @@ struct JoinPair {
     std::uint32_t i, j; // i < j
 };
 
-// Self-join pairs at a threshold other than join_eps_m, all of them used
+// Join pairs at a threshold other than join_eps_m, all of them used
 struct ExtraJoin {
     double eps_m = 0.0;
     std::vector<JoinPair> positives, negatives;
@@ -55,7 +53,7 @@ struct TeacherWorkloads {
     std::size_t k = 0;
     double join_eps_m = 0.0;
     std::vector<KnnEntry> knn;       // one per database trajectory
-    std::vector<JoinPair> positives; // self-join pairs
+    std::vector<JoinPair> positives; // matching original pairs at join_eps_m
     std::vector<JoinPair> negatives; // endpoint candidates that are not pairs
     std::vector<ExtraJoin> extra_joins;
     // Optional, per kNN query: its k + depth nearest others, closest first, the top k included

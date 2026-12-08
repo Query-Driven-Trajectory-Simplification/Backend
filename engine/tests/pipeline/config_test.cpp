@@ -5,21 +5,36 @@
 
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
 
-std::filesystem::path write_config(const std::string &name, const std::string &contents) {
-    const auto path = std::filesystem::temp_directory_path() / name;
-    std::ofstream(path) << contents;
-    return path;
-}
+class Config : public ::testing::Test {
+  protected:
+    void SetUp() override {
+        m_dir = std::filesystem::temp_directory_path() /
+                ("config_test_" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(m_dir);
+    }
+    void TearDown() override { std::filesystem::remove_all(m_dir); }
+
+    std::filesystem::path write_config(const std::string &name, const std::string &contents) const {
+        const auto path = m_dir / name;
+        if (path.has_parent_path())
+            std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path) << contents;
+        return path;
+    }
+
+    std::filesystem::path m_dir;
+};
 
 } // namespace
 
-TEST(Config, MissingKeysKeepDefaults) {
+TEST_F(Config, MissingKeysKeepDefaults) {
     const auto config =
         pipeline::load_config(write_config("defaults.json", R"({"data_path": "data.parquet"})"));
     const pipeline::Config defaults;
@@ -38,7 +53,7 @@ TEST(Config, MissingKeysKeepDefaults) {
     EXPECT_DOUBLE_EQ(config.join.eps_m, defaults.join.eps_m);
 }
 
-TEST(Config, ReadsJoinKeys) {
+TEST_F(Config, ReadsJoinKeys) {
     const auto config = pipeline::load_config(write_config("join.json", R"({
         "data_path": "data.parquet",
         "join": {"query_count": 0, "eps_m": 250}
@@ -47,13 +62,13 @@ TEST(Config, ReadsJoinKeys) {
     EXPECT_DOUBLE_EQ(config.join.eps_m, 250);
 }
 
-TEST(Config, ReadsGlobalRdpAlgorithm) {
+TEST_F(Config, ReadsGlobalRdpAlgorithm) {
     const auto config = pipeline::load_config(write_config(
         "global_rdp.json", R"({"data_path": "data.parquet", "algorithms": ["RDP_GLOBAL"]})"));
     EXPECT_EQ(config.algorithms, std::vector{selection::AlgorithmType::RDP_GLOBAL});
 }
 
-TEST(Config, ReadsTopLevelAndNestedKeys) {
+TEST_F(Config, ReadsTopLevelAndNestedKeys) {
     const auto config = pipeline::load_config(write_config("overrides.json", R"({
         "data_path": "data.parquet",
         "seed": 123,
@@ -83,7 +98,7 @@ TEST(Config, ReadsTopLevelAndNestedKeys) {
     EXPECT_DOUBLE_EQ(config.where_at_scoring.max_tolerance_m, 300);
 }
 
-TEST(Config, RejectsMissingDataPathAndWrongTypes) {
+TEST_F(Config, RejectsMissingDataPathAndWrongTypes) {
     EXPECT_THROW(pipeline::load_config(write_config("no_path.json", "{}")), std::invalid_argument);
     EXPECT_THROW(pipeline::load_config(write_config(
                      "bad_type.json", R"({"data_path": "d", "budget_shares": "one"})")),
@@ -100,7 +115,7 @@ TEST(Config, RejectsMissingDataPathAndWrongTypes) {
     EXPECT_THROW(pipeline::load_config("missing.json"), std::invalid_argument);
 }
 
-TEST(Config, AllowsComments) {
+TEST_F(Config, AllowsComments) {
     const auto config = pipeline::load_config(write_config("comments.json", R"({
         // the dataset
         "data_path": "data.parquet",
@@ -109,13 +124,13 @@ TEST(Config, AllowsComments) {
     EXPECT_EQ(config.knn.k, 3);
 }
 
-TEST(Config, BudgetSharesIncludeBothBoundaries) {
+TEST_F(Config, BudgetSharesIncludeBothBoundaries) {
     const auto config = pipeline::load_config(write_config(
         "budget_boundaries.json", R"({"data_path": "d", "budget_shares": [0, 0.5, 1]})"));
     EXPECT_EQ(config.budget_shares, (std::vector<double>{0.0, 0.5, 1.0}));
 }
 
-TEST(Config, RejectsInvalidBudgetShares) {
+TEST_F(Config, RejectsInvalidBudgetShares) {
     for (const auto &share : {"-0.01", "1.01", "1e999", "-1e999", "null", "\"NaN\""}) {
         SCOPED_TRACE(share);
         const auto contents =
@@ -125,7 +140,7 @@ TEST(Config, RejectsInvalidBudgetShares) {
     }
 }
 
-TEST(Config, RejectsUnknownKeysAndNestedSeeds) {
+TEST_F(Config, RejectsUnknownKeysAndNestedSeeds) {
     EXPECT_THROW(
         pipeline::load_config(write_config("unknown_key.json", R"({"data_path": "d", "sead": 7})")),
         std::invalid_argument);
@@ -137,8 +152,8 @@ TEST(Config, RejectsUnknownKeysAndNestedSeeds) {
     }
 }
 
-TEST(Config, IncludesMergeTopLevelKeys) {
-    const auto dir = std::filesystem::temp_directory_path() / "config_include";
+TEST_F(Config, IncludesMergeTopLevelKeys) {
+    const auto dir = m_dir / "config_include";
     std::filesystem::create_directories(dir / "parts");
     std::ofstream(dir / "parts" / "queries.json") << R"({"knn": {"k": 3}})";
     std::ofstream(dir / "parts" / "student.json") << R"({"student": {"rb_passes": 4}})";
@@ -152,8 +167,8 @@ TEST(Config, IncludesMergeTopLevelKeys) {
     EXPECT_EQ(config.student.rb_passes, 4);
 }
 
-TEST(Config, RejectsBadIncludes) {
-    const auto dir = std::filesystem::temp_directory_path() / "config_bad_include";
+TEST_F(Config, RejectsBadIncludes) {
+    const auto dir = m_dir / "config_bad_include";
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "knn.json") << R"({"knn": {"k": 3}})";
     std::ofstream(dir / "nested.json") << R"({"include": ["knn.json"]})";
@@ -173,7 +188,7 @@ TEST(Config, RejectsBadIncludes) {
     EXPECT_THROW(load_with(R"("include": "knn.json")"), std::invalid_argument);
 }
 
-TEST(Config, ExportIsExplicitlyEnabled) {
+TEST_F(Config, ExportIsExplicitlyEnabled) {
     EXPECT_FALSE(pipeline::load_config(
                      write_config("export_default.json", R"({"data_path":"data.parquet"})"))
                      .export_results);
@@ -187,7 +202,7 @@ TEST(Config, ExportIsExplicitlyEnabled) {
         std::invalid_argument);
 }
 
-TEST(Config, ExportDirectoryDoesNotEnableExport) {
+TEST_F(Config, ExportDirectoryDoesNotEnableExport) {
     const auto defaults = pipeline::load_config(
         write_config("export_path_default.json", R"({"data_path":"data.parquet"})"));
     EXPECT_EQ(defaults.export_dir, "output/queries");
@@ -201,19 +216,19 @@ TEST(Config, ExportDirectoryDoesNotEnableExport) {
                  std::invalid_argument);
 }
 
-TEST(Config, ReadsAllocationAlphas) {
+TEST_F(Config, ReadsAllocationAlphas) {
     const auto config = pipeline::load_config(write_config(
         "alphas.json", R"({"data_path": "d", "allocation_alphas": [1.0, 0.25, 0.0]})"));
     EXPECT_EQ(config.allocation_alphas, (std::vector<double>{1.0, 0.25, 0.0}));
 }
 
-TEST(Config, RejectsEmptyAllocationAlphas) {
+TEST_F(Config, RejectsEmptyAllocationAlphas) {
     EXPECT_THROW(pipeline::load_config(write_config(
                      "no_alphas.json", R"({"data_path": "d", "allocation_alphas": []})")),
                  std::invalid_argument);
 }
 
-TEST(Config, RejectsInvalidWhereAtScoring) {
+TEST_F(Config, RejectsInvalidWhereAtScoring) {
     for (const char *scoring : {R"({"min_tolerance_m": 500.0, "max_tolerance_m": 25.0})",
                                 R"({"hit_radius_m": 0.0})", R"({"min_tolerance_m": -1.0})"})
         EXPECT_THROW(
@@ -223,7 +238,7 @@ TEST(Config, RejectsInvalidWhereAtScoring) {
             std::invalid_argument);
 }
 
-TEST(Config, TeacherIsOffByDefault) {
+TEST_F(Config, TeacherIsOffByDefault) {
     const auto config =
         pipeline::load_config(write_config("teacher_default.json", R"({"data_path": "d"})"));
     EXPECT_FALSE(config.teacher.enabled);
@@ -239,7 +254,7 @@ TEST(Config, TeacherIsOffByDefault) {
               (teacher::TermWeights{1.0, 1.0, 1.0, 1.0, 0.0, 0.0}));
 }
 
-TEST(Config, ReadsTheTeacherSection) {
+TEST_F(Config, ReadsTheTeacherSection) {
     const auto config = pipeline::load_config(write_config("teacher.json", R"({
         "data_path": "d",
         "teacher": {"enabled": true, "cache_dir": "my_cache", "arms": ["BUDGET_RDP", "BUDGET_LOOP"],
@@ -256,7 +271,7 @@ TEST(Config, ReadsTheTeacherSection) {
     EXPECT_EQ(config.teacher.range_query_count, 1000u);
 }
 
-TEST(Config, RejectsBadTeacherSections) {
+TEST_F(Config, RejectsBadTeacherSections) {
     for (const auto &section :
          {R"({"enabled": true, "arms": ["DP"]})", R"({"enabled": true, "arms": []})",
           R"({"arms": ["BUDGET_LOOP", "BUDGET_LOOP"]})", R"({"arms": ["EQUAL_LOOP"]})",
@@ -273,7 +288,7 @@ TEST(Config, RejectsBadTeacherSections) {
     }
 }
 
-TEST(Config, ReadsTheJoinScoreThresholds) {
+TEST_F(Config, ReadsTheJoinScoreThresholds) {
     const auto config = pipeline::load_config(write_config(
         "join_grid.json",
         R"({"data_path": "d", "join": {"eps_m": 150, "score_eps_m": [100, 200, 300]}})"));
@@ -289,7 +304,7 @@ TEST(Config, ReadsTheJoinScoreThresholds) {
     }
 }
 
-TEST(Config, ReadsAndValidatesStudentSection) {
+TEST_F(Config, ReadsAndValidatesStudentSection) {
     const auto def =
         pipeline::load_config(write_config("student_def.json", R"({"data_path": "d"})"));
     EXPECT_EQ(def.student.rb_passes, 2);
