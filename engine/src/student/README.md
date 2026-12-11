@@ -34,10 +34,21 @@ per-trajectory choice of points.
 
 ## Protocol
 
-A seed's database is halved. For each half the teacher is run on that half alone, its labels
-exported and a model trained; the model is then applied to the other half as a database of its
-own and compared with the teacher run there. Train and test databases have the same size and
-density, which matters because kNN with fixed k and the database features depend on density.
+A seed's database `D` is halved into `half0` and `half1`. For each half the teacher is run on that
+half alone, its labels exported and a model trained (`model_half0`, `model_half1`). Two evaluations
+run from the same trained models:
+
+- **Full-`D` out-of-fold (`student_tool eval-full` → `results_full.csv`):** `StudentInputs` are
+  computed once on full `D` (or per half with `--per-half-inputs`), then `half0` is simplified
+  with `model_half1` and `half1` with `model_half0`, with `total_budget(D, share)` split between
+  the halves by interior point count (`B_0 = total_budget(half0, share)`, `B_1 = B − B_0`). The
+  two halves are merged back into full `D` and scored with the exact same queries, endpoints-only
+  floors, and total point budget as every full-`D` baseline (`RDP_a0`, `SED_a0`, `RDP_a1`,
+  `SED_a1`, `RDP_GLOBAL`, `BU_PED_GLOBAL`, MLSimp, RL4QDTS, and the full-`D` teacher). No
+  trajectory is simplified by a model that saw its labels.
+- **Per-half (`student_tool eval` → `results.csv`):** each model is also evaluated on the other
+  half as a database of its own against the teacher run on that half, so `TB+*` ceilings and
+  full-`D` vs per-half consistency can be checked directly.
 
 Knobs:
 - presets: a factor-4 log grid of `w_geo` and `w_rng` with `w_where = 1`, fixed in advance;
@@ -79,8 +90,9 @@ cd student
 ```
 
 Use a fresh `--root` after code changes: finished steps are skipped by marker files. Results go to
-`<root>/results.csv` and `results_pool.csv`. `--config` points every step at another config;
-`--tool` at a pinned copy of `student_tool`, so the build can change while a run is going.
+`<root>/results_full.csv`, `<root>/results.csv`, and `<root>/results_pool.csv`. `--config` points
+every step at another config; `--tool` at a pinned copy of `student_tool`, so the build can change
+while a run is going.
 
 ## Files
 
@@ -96,7 +108,7 @@ Use a fresh `--root` after code changes: finished steps are skipped by marker fi
 | `engine/src/student/student_model.cpp` | Model file loading and Stage 1 / Stage 2 MLP inference (`predict_marginal_curves`, `predict_selector_weights`) |
 | `engine/src/student/water_filling.cpp` | Stage 1 budgets from the curves: one price, then whole points |
 | `engine/src/student/student.cpp` | `StudentInputs`, `build_student_inputs`, `predict_budgets`, and `simplify_database` |
-| `engine/apps/student_tool.cpp` | `export`, `score-presets`, and `eval` subcommands |
+| `engine/apps/student_tool.cpp` | `export`, `score-presets`, `eval`, and `eval-full` subcommands |
 | `student/train_student.py` | Training: loads the export, runs both stages, writes the model |
 | `student/stage1.py`, `student/stage2.py` | Each stage's network and training |
 | `student/model_file.py`, `student/common.py` | The model file; shared MLP helpers and training hyperparameters |

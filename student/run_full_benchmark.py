@@ -1,8 +1,11 @@
-"""Same-size student benchmark.
+"""Student benchmark (per-half and out-of-fold full-D).
 
 Per seed the database is halved. For each half the teacher is exported, Stage 2 labels are fitted
-and a model is trained; each model is then evaluated on the other half as a database of its own,
-against the teacher run on that half. The CSV's split column names the half evaluated on.
+and a model is trained. Evaluation runs both:
+- per-half (`eval`, -> results.csv): each model applied to the other half against that half's teacher
+- full-D (`eval-full`, -> results_full.csv): half0 simplified with model_half1 and half1 with
+  model_half0, merged and scored on full D with the exact same workloads, floors, and total budget
+  as all full-D baselines and the teacher.
 
 Finished steps are skipped by marker files, so use a fresh --root after any code change. Develop
 on a pseudo split (--pseudo-split, the real query pool is never read), then run the fresh seeds
@@ -60,6 +63,11 @@ def run_seed(seed: int, root: Path, pseudo: int | None, config: Path | None) -> 
                              "--model", models[train_half],
                              "--teacher-dir", seed_dir / f"half{test_half}",
                              "--csv", root / "results.csv"))
+    once(seed_dir / "eval_full.done",
+         lambda: run_cpp("eval-full", *common,
+                         "--model-half0", models[0],
+                         "--model-half1", models[1],
+                         "--csv", root / "results_full.csv"))
 
 
 def main() -> None:
