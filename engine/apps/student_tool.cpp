@@ -211,8 +211,18 @@ SplitData load_split(const pipeline::Config &config, const CliArgs &args, std::u
     if (args.split != "half0" && args.split != "half1")
         throw std::invalid_argument("unknown --split (expected half0, half1, full): " + args.split);
 
-    const auto indices = student::half_indices(base_db.size(), seed, args.pseudo_split.value_or(0),
-                                               args.split == "half1" ? 1 : 0);
+    std::vector<std::size_t> perm(base_db.size());
+    std::iota(perm.begin(), perm.end(), 0);
+    std::mt19937_64 rng(seed * 1315423911ULL + (args.pseudo_split.value_or(0) * 2654435761ULL) +
+                        17);
+    // Portable Fisher-Yates shuffle (identical across libstdc++, libc++, and MSVC)
+    for (std::size_t i = perm.size(); i > 1; --i)
+        std::swap(perm[i - 1], perm[static_cast<std::size_t>(rng() % i)]);
+    const auto midpoint = static_cast<std::ptrdiff_t>(perm.size() / 2);
+    std::vector<std::size_t> indices =
+        (args.split == "half0") ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
+                                : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
+    std::ranges::sort(indices);
     return {core::subset(base_db, indices), std::move(base_pool),
             cache_dir / std::format("half_{}", args.split == "half1" ? 1 : 0), std::move(label)};
 }

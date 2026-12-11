@@ -53,8 +53,6 @@ Knobs:
 ## In the pipeline
 
 - `student.model`: one model scores `STUDENT_<share>pct` on the whole database. Not held out.
-- `student.heldout_models`: two models, trained on half 0 and half 1. Each half is simplified by
-  the other half's model; the two halves share the full budget.
 - With `export_results`, the pipeline writes `student_trajectories_<share>pct.parquet` and copies
   `<model>.training.csv` and `<model>.heldout.csv` to `student_training.csv` and
   `student_heldout.csv`.

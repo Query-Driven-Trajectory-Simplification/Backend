@@ -22,7 +22,6 @@
 #include <format>
 #include <iostream>
 #include <memory>
-#include <numeric>
 #include <string>
 #include <vector>
 
@@ -81,30 +80,12 @@ void run(const Config &config) {
 
     const Scorer scorer(database, workloads, config);
 
-    struct StudentPart {
-        std::vector<std::size_t> indices;
-        core::TrajectoryDb db;
-        student::StudentInputs inputs;
-        student::StudentModel model;
-    };
-    std::vector<StudentPart> student_parts;
-    const auto add_part = [&](std::vector<std::size_t> indices,
-                              const std::filesystem::path &model) {
-        auto db = core::subset(database, indices);
-        auto inputs =
-            student::build_student_inputs(db, config.range, student_selector_shape(config));
-        student_parts.push_back(
-            {std::move(indices), std::move(db), std::move(inputs), student::load_model(model)});
-    };
-    const auto &heldout = config.student.heldout_models;
-    for (int half = 0; half < static_cast<int>(heldout.size()); ++half)
-        add_part(student::half_indices(database.size(), config.seed, 0, half), heldout[1 - half]);
+    std::optional<student::StudentModel> student_model;
+    std::optional<student::StudentInputs> student_inputs;
     if (config.student.model) {
-        if (heldout.empty()) {
-            std::vector<std::size_t> all(database.size());
-            std::iota(all.begin(), all.end(), 0);
-            add_part(std::move(all), *config.student.model);
-        }
+        student_model = student::load_model(*config.student.model);
+        student_inputs =
+            student::build_student_inputs(database, config.range, student_selector_shape(config));
         for (const auto *suffix : {"training", "heldout"}) {
             auto log = *config.student.model;
             log += std::format(".{}.csv", suffix);
@@ -158,33 +139,16 @@ void run(const Config &config) {
                     std::format("{}_{:g}pct", arm.name, share * 100), arm.simplification);
         }
 
-        if (!student_parts.empty()) {
-            std::vector<std::size_t> budgets(database.size());
-            std::vector<student::SelectorWeights> weights(database.size());
-            core::KeptPointsPerTrajectory kept(database.size());
-            std::size_t left = budget;
-            for (std::size_t p = 0; p < student_parts.size(); ++p) {
-                const auto &part = student_parts[p];
-                const std::size_t part_budget =
-                    p + 1 == student_parts.size() ? left : allocation::total_budget(part.db, share);
-                left -= part_budget;
-                const auto part_budgets =
-                    student::predict_budgets(part.inputs, part.model, part_budget);
-                const auto part_weights = student::predict_selector_weights(
-                    part.model, part.inputs.features, part.inputs.lengths, part_budgets);
-                auto part_kept =
-                    student::select_points(part.db, part.inputs, part_budgets, part_weights);
-                for (std::size_t j = 0; j < part.indices.size(); ++j) {
-                    budgets[part.indices[j]] = part_budgets[j];
-                    weights[part.indices[j]] = part_weights[j];
-                    kept[part.indices[j]] = std::move(part_kept[j]);
-                }
-            }
+        if (student_model) {
+            const auto budgets = student::predict_budgets(*student_inputs, *student_model, budget);
+            const auto weights = student::predict_selector_weights(
+                *student_model, student_inputs->features, student_inputs->lengths, budgets);
+            const auto kept = student::select_points(database, *student_inputs, budgets, weights);
             const auto name = std::format("{:g}pct", share * 100);
             if (config.export_results)
                 io::export_student(config.export_dir /
                                        std::format("student_trajectories_{}.parquet", name),
-                                   database, budgets, {}, weights, !heldout.empty());
+                                   database, budgets, {}, weights, false);
             scorer.score(std::format("{}% STUDENT", share * 100), "STUDENT_" + name,
                          core::to_simplification(kept));
         }

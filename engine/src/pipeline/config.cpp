@@ -132,19 +132,12 @@ void parse_teacher_config(Config &config, const json &section) {
 }
 
 void parse_student_config(Config &config, const json &section) {
-    validate_keys(section, {"rb_passes", "train_shares", "model", "heldout_models"}, "student");
+    validate_keys(section, {"rb_passes", "train_shares", "model"}, "student");
     auto &s = config.student;
     s.rb_passes = section.value("rb_passes", s.rb_passes);
     s.train_shares = section.value("train_shares", s.train_shares);
     if (section.contains("model"))
         s.model = section.at("model").get<std::string>();
-    if (section.contains("heldout_models")) {
-        for (const auto &path : section.at("heldout_models"))
-            s.heldout_models.emplace_back(path.get<std::string>());
-        if (s.heldout_models.size() != 2)
-            throw std::invalid_argument(
-                "config: student.heldout_models must name two models, for half 0 and half 1");
-    }
     if (s.rb_passes < 0)
         throw std::invalid_argument("config: student.rb_passes must be non-negative");
     if (s.train_shares.empty())

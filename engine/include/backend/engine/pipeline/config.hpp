@@ -41,7 +41,6 @@ struct Config {
         int rb_passes = 2;
         std::vector<double> train_shares{0.0025, 0.01, 0.02};
         std::optional<std::filesystem::path> model;
-        std::vector<std::filesystem::path> heldout_models;
     } student;
 };
 
