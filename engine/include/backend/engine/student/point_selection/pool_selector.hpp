@@ -11,7 +11,7 @@ namespace student {
 
 // Relative weights of the selector's three terms; only their ratios matter
 struct SelectorWeights {
-    double w_geo = 1.0;   // shape: mean and max perpendicular deviation (kNN, join proxy)
+    double w_geo = 1.0;   // shape: mean and max perpendicular deviation (kNN, similarity proxy)
     double w_where = 1.0; // where ramp on probes along the trajectory
     double w_rng = 1.0;   // sampled range boxes newly covered
 };

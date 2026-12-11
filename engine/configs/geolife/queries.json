@@ -20,7 +20,7 @@
         "min_tolerance_m": 25.0,
         "max_tolerance_m": 200.0
     },
-    "join": {
+    "similarity": {
         "query_count": 0,
         "eps_m": 150.0,
         "score_eps_m": [50.0, 100.0, 200.0]

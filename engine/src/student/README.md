@@ -29,7 +29,7 @@ per-trajectory choice of points.
   with cross-entropy on the highest-scoring preset (splitting exact ties uniformly), so it learns
   the teacher's objective for point choice rather than its exact points. Against RDP partners at
   equal budgets (the teacher's recipe-choice rule), as before 2026-11-29, the student weighted
-  range more: on pseudo split 1001 range +0.014 and kNN −0.007 at 0.25 %, unseen join thresholds
+  range more: on pseudo split 1001 range +0.014 and kNN −0.007 at 0.25 %, unseen similarity thresholds
   −0.002 to −0.005, J4 the same (+0.0005).
 
 ## Protocol

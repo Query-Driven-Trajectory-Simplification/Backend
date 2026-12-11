@@ -23,21 +23,22 @@ Evaluator::Evaluator(const core::TrajectoryDb &original, const core::TrajectoryD
 EvaluationResult Evaluator::evaluate() const {
     auto knn = m_workloads.knn ? evaluate_knn(m_simplified, *m_workloads.knn) : KnnEvaluation{};
     auto range = evaluate_range(m_simplified, m_workloads.range);
-    auto join = m_workloads.join ? run_join(m_simplified, *m_workloads.join) : JoinEvaluation{};
+    auto similarity = m_workloads.similarity ? run_similarity(m_simplified, *m_workloads.similarity)
+                                             : SimilarityEvaluation{};
 
-    std::vector<JoinScores> join_grid;
-    for (const auto &w : m_workloads.join_grid)
-        join_grid.push_back(evaluate_join(m_simplified, w));
+    std::vector<SimilarityScores> similarity_grid;
+    for (const auto &w : m_workloads.similarity_grid)
+        similarity_grid.push_back(evaluate_similarity(m_simplified, w));
 
     return {.scores = {.knn = knn.scores,
                        .range_recall = range.recall,
                        .where = get_where_scores(),
-                       .join = join.scores,
+                       .similarity = similarity.scores,
                        .range_f1 = range.f1,
-                       .join_grid = std::move(join_grid)},
+                       .similarity_grid = std::move(similarity_grid)},
             .knn = std::move(knn.answers),
             .range = std::move(range.answers),
-            .join = std::move(join.pairs)};
+            .similarity = std::move(similarity.pairs)};
 }
 
 KnnScores Evaluator::get_knn_scores() const {
@@ -56,8 +57,9 @@ WhereScores Evaluator::get_where_scores() const {
     return evaluate_where(m_simplified, m_workloads.where, m_where_config);
 }
 
-JoinScores Evaluator::get_join_scores() const {
-    return m_workloads.join ? evaluate_join(m_simplified, *m_workloads.join) : JoinScores{};
+SimilarityScores Evaluator::get_similarity_scores() const {
+    return m_workloads.similarity ? evaluate_similarity(m_simplified, *m_workloads.similarity)
+                                  : SimilarityScores{};
 }
 
 } // namespace evaluator

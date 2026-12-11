@@ -121,15 +121,15 @@ TEST(KnnScores, EmptyWorkloadHasZeroCoverageAndUndefinedScores) {
     EXPECT_TRUE(std::isnan(scores.recall_at_k));
 }
 
-TEST(Evaluator, ExposesRangeF1AndJoinTogether) {
+TEST(Evaluator, ExposesRangeF1AndSimilarityTogether) {
     const auto db = original();
     const auto compressed = endpoints(db);
     const auto a = db.trajectory(0);
     const std::vector<query::RangeQuery> queries{
         {{a.x[0] - 1, a.x[0] + 1, a.y[0] - 1, a.y[0] + 1, 0, 0}, {0}}};
-    const auto join = query::generate_join_queries(db, db, {.query_count = 0}, 1);
-    const evaluator::Evaluator eval(db, compressed, {.range = queries, .join = &join});
+    const auto similarity = query::generate_similarity_queries(db, db, {.query_count = 0}, 1);
+    const evaluator::Evaluator eval(db, compressed, {.range = queries, .similarity = &similarity});
     EXPECT_DOUBLE_EQ(eval.get_range_f1(), 1);
     EXPECT_DOUBLE_EQ(eval.evaluate().scores.range_f1, 1);
-    EXPECT_EQ(eval.get_join_scores().query_count, 1u);
+    EXPECT_EQ(eval.get_similarity_scores().query_count, 1u);
 }

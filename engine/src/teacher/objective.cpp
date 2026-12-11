@@ -353,57 +353,57 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
         std::ranges::count_if(m_sorted_probes, [](const auto &probes) { return !probes.empty(); });
     m_where_weight = with_probes ? 1.0 / static_cast<double>(with_probes) : 0.0;
 
-    // Join terms: join_eps_m, then the extra thresholds. Pairs are stored positives first, then
-    // negatives
+    // Similarity terms: similarity_eps_m, then the extra thresholds. Pairs are stored positives
+    // first, then negatives
     struct TermPairs {
-        const std::vector<JoinPair> *positives, *negatives;
+        const std::vector<SimilarityPair> *positives, *negatives;
     };
     std::vector<TermPairs> terms{{&workloads.positives, &workloads.negatives}};
-    m_eps = {workloads.join_eps_m};
-    for (const auto &extra : workloads.extra_joins) {
+    m_eps = {workloads.similarity_eps_m};
+    for (const auto &extra : workloads.extra_similarities) {
         terms.push_back({&extra.positives, &extra.negatives});
         m_eps.push_back(extra.eps_m);
     }
-    if (terms.size() > detail::kMaxJoinTerms)
-        throw std::invalid_argument("objective: too many join terms");
-    m_join_margins.resize(n);
+    if (terms.size() > detail::kMaxSimilarityTerms)
+        throw std::invalid_argument("objective: too many similarity terms");
+    m_similarity_margins.resize(n);
     if (config.term_weights[Margin] > 0 && workloads.ranked.size() == n) {
-        std::size_t join_memberships = 0;
+        std::size_t similarity_memberships = 0;
         for (std::size_t e = 0; e < n; ++e) {
             for (const auto &nb : workloads.ranked[e]) {
                 for (const double eps : m_eps) {
                     if (nb.distance <= 2.0 * eps) {
-                        m_join_margins[nb.index].push_back(std::abs(eps - nb.distance));
-                        ++join_memberships;
+                        m_similarity_margins[nb.index].push_back(std::abs(eps - nb.distance));
+                        ++similarity_memberships;
                     }
                 }
             }
         }
-        m_join_margin_weight =
-            join_memberships > 0 ? 1.0 / static_cast<double>(join_memberships) : 0.0;
+        m_similarity_margin_weight =
+            similarity_memberships > 0 ? 1.0 / static_cast<double>(similarity_memberships) : 0.0;
     }
     std::vector<std::uint32_t> pair_i, pair_j;
     m_links.resize(n);
     m_truth.assign(n * terms.size(), 0);
-    auto add = [&](const JoinPair &join_pair, bool positive, std::size_t term) {
+    auto add = [&](const SimilarityPair &similarity_pair, bool positive, std::size_t term) {
         const auto pair = static_cast<std::uint32_t>(pair_i.size());
         const auto k = static_cast<std::uint8_t>(term);
-        pair_i.push_back(join_pair.i);
-        pair_j.push_back(join_pair.j);
-        m_links[join_pair.i].push_back({join_pair.j, pair, positive, k});
-        m_links[join_pair.j].push_back({join_pair.i, pair, positive, k});
+        pair_i.push_back(similarity_pair.i);
+        pair_j.push_back(similarity_pair.j);
+        m_links[similarity_pair.i].push_back({similarity_pair.j, pair, positive, k});
+        m_links[similarity_pair.j].push_back({similarity_pair.i, pair, positive, k});
         if (positive) {
-            ++m_truth[slot(join_pair.i, term)];
-            ++m_truth[slot(join_pair.j, term)];
+            ++m_truth[slot(similarity_pair.i, term)];
+            ++m_truth[slot(similarity_pair.j, term)];
         }
     };
     for (std::size_t k = 0; k < terms.size(); ++k)
-        for (const auto &join_pair : *terms[k].positives)
-            add(join_pair, true, k);
+        for (const auto &similarity_pair : *terms[k].positives)
+            add(similarity_pair, true, k);
     m_positive_count = pair_i.size();
     for (std::size_t k = 0; k < terms.size(); ++k)
-        for (const auto &join_pair : *terms[k].negatives)
-            add(join_pair, false, k);
+        for (const auto &similarity_pair : *terms[k].negatives)
+            add(similarity_pair, false, k);
     m_pair_count = pair_i.size();
     std::vector<std::size_t> with_truth(terms.size(), 0);
     for (std::size_t t = 0; t < m_truth.size(); ++t)
@@ -431,19 +431,21 @@ Objective::Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workl
 
     bracket_pairs(pair_i, pair_j);
 
-    // Floors: endpoints only, partners included, like the J4 floor. Each join term has its own,
-    // so the join metric is 0 there. Terms without true pairs are left out, as J4 skips NaNs
+    // Floors: endpoints only, partners included, like the J4 floor. Each similarity term has its
+    // own, so the similarity metric is 0 there. Terms without true pairs are left out, as J4 skips
+    // NaNs
     const auto endpoints = core::endpoints_only(db);
-    m_join_floor = join_f1s(PreparedTrajectories(db, endpoints).views());
+    m_similarity_floor = similarity_f1s(PreparedTrajectories(db, endpoints).views());
     const auto active = std::ranges::count_if(with_truth, [](auto count) { return count > 0; });
-    m_join_weight.assign(terms.size(), 0.0);
+    m_similarity_weight.assign(terms.size(), 0.0);
     for (std::size_t k = 0; k < terms.size(); ++k) {
         if (with_truth[k] == 0)
             continue;
-        if (m_join_floor[k] >= 1.0)
+        if (m_similarity_floor[k] >= 1.0)
             throw std::runtime_error(
-                "objective: a join term is already perfect with endpoints only");
-        m_join_weight[k] = 1.0 / (static_cast<double>(active) * (1.0 - m_join_floor[k]));
+                "objective: a similarity term is already perfect with endpoints only");
+        m_similarity_weight[k] =
+            1.0 / (static_cast<double>(active) * (1.0 - m_similarity_floor[k]));
     }
     m_floor = metrics(endpoints);
     for (std::size_t m = 0; m < TermCount; ++m) {
@@ -506,7 +508,7 @@ std::optional<bool> Objective::certify(double lower, double upper, double deviat
     return std::nullopt;
 }
 
-bool Objective::held_out_match(std::size_t i, const JoinLink &link,
+bool Objective::held_out_match(std::size_t i, const SimilarityLink &link,
                                const core::TrajectoryView &candidate, double &own_error) const {
     if (own_error < 0)
         own_error = deviation(i, candidate);
@@ -578,8 +580,8 @@ Objective::Terms Objective::raw_separable(std::size_t i, const core::TrajectoryV
     }
 
     const bool shape = m_config.term_weights[Shape] > 0;
-    const bool margin =
-        m_config.term_weights[Margin] > 0 && (!m_margins[i].empty() || !m_join_margins[i].empty());
+    const bool margin = m_config.term_weights[Margin] > 0 &&
+                        (!m_margins[i].empty() || !m_similarity_margins[i].empty());
     if (shape || margin) {
         const DeviationProfile profile =
             provided_profile ? *provided_profile : deviation_profile(i, candidate);
@@ -595,9 +597,9 @@ void Objective::fill_shape_margin(std::size_t i, const DeviationProfile &profile
             m_shape_weight * 0.5 *
             (ramp(profile.max_m, m_config.min_shape_m, m_config.max_shape_m) + profile.arc_shape);
     // Combine worst-case L_inf deviation with arc-length RMS deviation on kNN margins while
-    // keeping join margins pure L_inf
+    // keeping similarity margins pure L_inf
     if (m_config.term_weights[Margin] > 0 &&
-        (!m_margins[i].empty() || !m_join_margins[i].empty())) {
+        (!m_margins[i].empty() || !m_similarity_margins[i].empty())) {
         auto survive = [](double dev, double gap) {
             return dev <= gap ? 1.0 : 0.5 * (1.0 + gap / dev);
         };
@@ -605,12 +607,12 @@ void Objective::fill_shape_margin(std::size_t i, const DeviationProfile &profile
         for (const double gap : m_margins[i])
             knn_m +=
                 m_margin_weight * 0.5 * (survive(profile.max_m, gap) + survive(profile.rms_m, gap));
-        double join_m = 0.0;
-        for (const double gap : m_join_margins[i])
-            join_m += m_join_margin_weight * survive(profile.max_m, gap);
-        terms[Margin] = (m_margin_weight > 0.0 && m_join_margin_weight > 0.0)
-                            ? 0.5 * (knn_m + join_m)
-                            : (knn_m + join_m);
+        double similarity_m = 0.0;
+        for (const double gap : m_similarity_margins[i])
+            similarity_m += m_similarity_margin_weight * survive(profile.max_m, gap);
+        terms[Margin] = (m_margin_weight > 0.0 && m_similarity_margin_weight > 0.0)
+                            ? 0.5 * (knn_m + similarity_m)
+                            : (knn_m + similarity_m);
     }
 }
 
@@ -657,16 +659,16 @@ std::vector<double> Objective::range_weights(std::size_t i,
 double Objective::independent_value(std::size_t i, const core::TrajectoryView &candidate,
                                     std::span<const core::TrajectoryView> partners, double beat,
                                     std::span<const double> range_weights,
-                                    const JoinState *join_state) const {
-    return independent_value(prepare_independent(i, candidate, partners, range_weights, join_state),
-                             beat);
+                                    const SimilarityState *similarity_state) const {
+    return independent_value(
+        prepare_independent(i, candidate, partners, range_weights, similarity_state), beat);
 }
 
 Objective::IndependentScore
 Objective::prepare_independent(std::size_t i, const core::TrajectoryView &candidate,
                                std::span<const core::TrajectoryView> partners,
                                std::span<const double> range_weights,
-                               const JoinState *join_state) const {
+                               const SimilarityState *similarity_state) const {
     IndependentScore score;
     score.trajectory = i;
     score.candidate = candidate;
@@ -684,9 +686,9 @@ Objective::prepare_independent(std::size_t i, const core::TrajectoryView &candid
             if (query::intersects(candidate, m_workloads.range.queries[m_range[i][k].box].box))
                 score.terms[Range] += range_weights[k];
     }
-    if (m_scale[Join] > 0 && join_state) {
+    if (m_scale[Similarity] > 0 && similarity_state) {
         double own_error = score.deviation;
-        score.join = join_state->gain(i, candidate, own_error);
+        score.similarity = similarity_state->gain(i, candidate, own_error);
     }
     score.bound = independent_sum(score, 0.0) +
                   m_scale[Knn] * m_knn_weight * static_cast<double>(m_knn[i].size());
@@ -698,7 +700,7 @@ double Objective::independent_sum(const IndependentScore &score, double knn) con
     return m_scale[Knn] * knn + m_scale[Range] * score.terms[Range] +
            m_scale[Where] * score.terms[Where] + m_scale[Shape] * score.terms[Shape] +
            m_scale[Margin] * score.terms[Margin] - m_endpoint_separable[score.trajectory] +
-           score.join;
+           score.similarity;
 }
 
 double Objective::independent_value(const IndependentScore &score, double beat) const {
@@ -732,18 +734,18 @@ double Objective::independent_value(const IndependentScore &score, double beat) 
     return value();
 }
 
-double Objective::join_value(std::span<const double> f1s) const {
+double Objective::similarity_value(std::span<const double> f1s) const {
     double value = 0;
     for (std::size_t k = 0; k < f1s.size(); ++k)
-        value += m_join_weight[k] * (f1s[k] - m_join_floor[k]);
+        value += m_similarity_weight[k] * (f1s[k] - m_similarity_floor[k]);
     return value;
 }
 
-double Objective::join_metric(std::span<const core::TrajectoryView> state) const {
-    return join_value(join_f1s(state));
+double Objective::similarity_metric(std::span<const core::TrajectoryView> state) const {
+    return similarity_value(similarity_f1s(state));
 }
 
-std::vector<double> Objective::join_f1s(std::span<const core::TrajectoryView> state) const {
+std::vector<double> Objective::similarity_f1s(std::span<const core::TrajectoryView> state) const {
     // Each direction from its compressed side, using pair brackets and coarse copies
     std::vector<std::vector<char>> outcome(state.size());
     core::parallel_for(state.size(), [&](std::size_t i) {
@@ -790,7 +792,7 @@ Objective::Terms Objective::metrics(const KeptPointsPerTrajectory &kept) const {
         for (const auto m : {Where, Shape, Margin})
             total[m] += terms[m];
     total[Range] = RangeState(*this, views).metric();
-    total[Join] = join_metric(views);
+    total[Similarity] = similarity_metric(views);
     total[Knn] = knn_recall(compressed);
     return total;
 }

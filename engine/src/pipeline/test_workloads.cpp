@@ -27,30 +27,32 @@ query::RangeWorkload make_range(const core::TrajectoryDb &database, const Config
     return range;
 }
 
-void print_join(const query::JoinWorkload &join) {
+void print_similarity(const query::SimilarityWorkload &similarity) {
     std::size_t pairs = 0;
-    for (const auto &entry : join.entries)
+    for (const auto &entry : similarity.entries)
         pairs += entry.reference.size();
-    std::cout << "join: " << join.entries.size() << " queries, eps=" << join.eps_m << " m, "
-              << pairs << " matching pairs\n";
+    std::cout << "similarity: " << similarity.entries.size() << " queries, eps=" << similarity.eps_m
+              << " m, " << pairs << " matching pairs\n";
 }
 
-query::JoinWorkload make_join(const core::TrajectoryDb &database, const core::TrajectoryDb &queries,
-                              const Config &config) {
-    auto join = query::generate_join_queries(database, queries, config.join, config.seed);
-    print_join(join);
-    return join;
+query::SimilarityWorkload make_similarity(const core::TrajectoryDb &database,
+                                          const core::TrajectoryDb &queries, const Config &config) {
+    auto similarity =
+        query::generate_similarity_queries(database, queries, config.similarity, config.seed);
+    print_similarity(similarity);
+    return similarity;
 }
 
-std::vector<query::JoinWorkload> make_join_grid(const core::TrajectoryDb &database,
-                                                const core::TrajectoryDb &queries,
-                                                const Config &config) {
-    std::vector<query::JoinWorkload> grid;
-    for (const double eps : config.join_score_eps_m) {
-        auto join_config = config.join;
-        join_config.eps_m = eps;
-        grid.push_back(query::generate_join_queries(database, queries, join_config, config.seed));
-        print_join(grid.back());
+std::vector<query::SimilarityWorkload> make_similarity_grid(const core::TrajectoryDb &database,
+                                                            const core::TrajectoryDb &queries,
+                                                            const Config &config) {
+    std::vector<query::SimilarityWorkload> grid;
+    for (const double eps : config.similarity_score_eps_m) {
+        auto similarity_config = config.similarity;
+        similarity_config.eps_m = eps;
+        grid.push_back(
+            query::generate_similarity_queries(database, queries, similarity_config, config.seed));
+        print_similarity(grid.back());
     }
     return grid;
 }
@@ -60,15 +62,15 @@ std::vector<query::JoinWorkload> make_join_grid(const core::TrajectoryDb &databa
 TestWorkloads::TestWorkloads(const core::TrajectoryDb &database, const core::TrajectoryDb &queries,
                              const Config &config)
     : knn(make_knn(database, queries, config)), where(make_where(database, config)),
-      range(make_range(database, config)), join(make_join(database, queries, config)),
-      join_grid(make_join_grid(database, queries, config)) {}
+      range(make_range(database, config)), similarity(make_similarity(database, queries, config)),
+      similarity_grid(make_similarity_grid(database, queries, config)) {}
 
 evaluator::Workloads TestWorkloads::view() const {
     return {.knn = &knn,
             .where = where.queries,
             .range = range.queries,
-            .join = &join,
-            .join_grid = join_grid};
+            .similarity = &similarity,
+            .similarity_grid = similarity_grid};
 }
 
 } // namespace pipeline

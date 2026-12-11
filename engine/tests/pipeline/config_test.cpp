@@ -49,17 +49,17 @@ TEST_F(Config, MissingKeysKeepDefaults) {
     EXPECT_EQ(config.range.query_count, defaults.range.query_count);
     EXPECT_EQ(config.where.probes_per_trajectory, defaults.where.probes_per_trajectory);
     EXPECT_DOUBLE_EQ(config.where_scoring.hit_radius_m, defaults.where_scoring.hit_radius_m);
-    EXPECT_EQ(config.join.query_count, defaults.join.query_count);
-    EXPECT_DOUBLE_EQ(config.join.eps_m, defaults.join.eps_m);
+    EXPECT_EQ(config.similarity.query_count, defaults.similarity.query_count);
+    EXPECT_DOUBLE_EQ(config.similarity.eps_m, defaults.similarity.eps_m);
 }
 
-TEST_F(Config, ReadsJoinKeys) {
-    const auto config = pipeline::load_config(write_config("join.json", R"({
+TEST_F(Config, ReadsSimilarityKeys) {
+    const auto config = pipeline::load_config(write_config("similarity.json", R"({
         "data_path": "data.parquet",
-        "join": {"query_count": 0, "eps_m": 250}
+        "similarity": {"query_count": 0, "eps_m": 250}
     })"));
-    EXPECT_EQ(config.join.query_count, 0);
-    EXPECT_DOUBLE_EQ(config.join.eps_m, 250);
+    EXPECT_EQ(config.similarity.query_count, 0);
+    EXPECT_DOUBLE_EQ(config.similarity.eps_m, 250);
 }
 
 TEST_F(Config, ReadsGlobalRdpAlgorithm) {
@@ -144,7 +144,7 @@ TEST_F(Config, RejectsUnknownKeysAndNestedSeeds) {
     EXPECT_THROW(
         pipeline::load_config(write_config("unknown_key.json", R"({"data_path": "d", "sead": 7})")),
         std::invalid_argument);
-    for (const auto &section : {"split", "knn", "range", "where", "join"}) {
+    for (const auto &section : {"split", "knn", "range", "where", "similarity"}) {
         const auto contents =
             std::string(R"({"data_path": "d", ")") + section + R"(": {"seed": 7}})";
         EXPECT_THROW(pipeline::load_config(write_config("nested_seed.json", contents)),
@@ -243,11 +243,11 @@ TEST_F(Config, TeacherIsOffByDefault) {
     EXPECT_FALSE(config.teacher.enabled);
     EXPECT_EQ(config.teacher.cache_dir, "cache");
     EXPECT_EQ(config.teacher.arms, (std::vector<std::string>{"BUDGET_CHOICE", "BUDGET_LOOP"}));
-    EXPECT_FALSE(config.teacher.extra_join_eps_m);
+    EXPECT_FALSE(config.teacher.extra_similarity_eps_m);
     // The teacher trains on the thresholds J4 averages over, unless told otherwise
     const auto grid = pipeline::load_config(write_config(
-        "teacher_grid.json", R"({"data_path": "d", "join": {"score_eps_m": [100, 300]}})"));
-    EXPECT_EQ(pipeline::teacher_workload_config(grid).extra_join_eps_m,
+        "teacher_grid.json", R"({"data_path": "d", "similarity": {"score_eps_m": [100, 300]}})"));
+    EXPECT_EQ(pipeline::teacher_workload_config(grid).extra_similarity_eps_m,
               (std::vector<double>{100.0, 300.0}));
     EXPECT_EQ(pipeline::teacher_objective_config(config).term_weights,
               (teacher::TermWeights{1.0, 1.0, 1.0, 1.0, 0.0, 0.0}));
@@ -257,12 +257,12 @@ TEST_F(Config, ReadsTheTeacherSection) {
     const auto config = pipeline::load_config(write_config("teacher.json", R"({
         "data_path": "d",
         "teacher": {"enabled": true, "cache_dir": "my_cache", "arms": ["BUDGET_RDP", "BUDGET_LOOP"],
-                    "range_query_count": 1000, "extra_join_eps_m": [100, 300],
+                    "range_query_count": 1000, "extra_similarity_eps_m": [100, 300],
                     "term_weights": [2, 1, 1, 0]}
     })"));
     EXPECT_EQ(pipeline::teacher_objective_config(config).term_weights,
               (teacher::TermWeights{2.0, 1.0, 1.0, 0.0, 0.0, 0.0}));
-    EXPECT_EQ(pipeline::teacher_workload_config(config).extra_join_eps_m,
+    EXPECT_EQ(pipeline::teacher_workload_config(config).extra_similarity_eps_m,
               (std::vector<double>{100.0, 300.0}));
     EXPECT_TRUE(config.teacher.enabled);
     EXPECT_EQ(config.teacher.cache_dir, "my_cache");
@@ -277,9 +277,9 @@ TEST_F(Config, RejectsBadTeacherSections) {
           R"({"cache_dir": ""})", R"({"range_query_count": 0})", R"({"shape_weight": 0.25})",
           R"({"term_weights": [0, 0, 0, 0]})", R"({"term_weights": [-1, 1, 1, 1]})",
           R"({"term_weights": [1, 1, 1]})", R"({"term_weights": [1, 1, 1, 1, 1, 1, 1]})",
-          R"({"seed": 7})", R"({"join": "Self"})", R"({"held_out_term": true})",
+          R"({"seed": 7})", R"({"similarity": "Self"})", R"({"held_out_term": true})",
           R"({"ranking_knn": true})", R"({"knn_query": "Original"})",
-          R"({"extra_join_eps_m": [0]})", R"({"extra_join_eps_m": [-100]})"}) {
+          R"({"extra_similarity_eps_m": [0]})", R"({"extra_similarity_eps_m": [-100]})"}) {
         SCOPED_TRACE(section);
         const auto contents = std::string(R"({"data_path": "d", "teacher": )") + section + "}";
         EXPECT_THROW(pipeline::load_config(write_config("bad_teacher.json", contents)),
@@ -287,18 +287,19 @@ TEST_F(Config, RejectsBadTeacherSections) {
     }
 }
 
-TEST_F(Config, ReadsTheJoinScoreThresholds) {
+TEST_F(Config, ReadsTheSimilarityScoreThresholds) {
     const auto config = pipeline::load_config(write_config(
-        "join_grid.json",
-        R"({"data_path": "d", "join": {"eps_m": 150, "score_eps_m": [100, 200, 300]}})"));
-    EXPECT_EQ(config.join_score_eps_m, (std::vector<double>{100.0, 200.0, 300.0}));
-    EXPECT_TRUE(pipeline::load_config(write_config("join_plain.json", R"({"data_path": "d"})"))
-                    .join_score_eps_m.empty());
+        "similarity_grid.json",
+        R"({"data_path": "d", "similarity": {"eps_m": 150, "score_eps_m": [100, 200, 300]}})"));
+    EXPECT_EQ(config.similarity_score_eps_m, (std::vector<double>{100.0, 200.0, 300.0}));
+    EXPECT_TRUE(
+        pipeline::load_config(write_config("similarity_plain.json", R"({"data_path": "d"})"))
+            .similarity_score_eps_m.empty());
     for (const auto &grid : {"[150]", "[0]", "[100, 100]"}) {
         SCOPED_TRACE(grid);
-        const auto contents = std::string(R"({"data_path": "d", "join": {"eps_m": 150, )") +
+        const auto contents = std::string(R"({"data_path": "d", "similarity": {"eps_m": 150, )") +
                               R"("score_eps_m": )" + grid + "}}";
-        EXPECT_THROW(pipeline::load_config(write_config("bad_join_grid.json", contents)),
+        EXPECT_THROW(pipeline::load_config(write_config("bad_similarity_grid.json", contents)),
                      std::invalid_argument);
     }
 }

@@ -71,7 +71,7 @@ void run(const Config &config) {
     const TestWorkloads workloads(database, queries, config);
     if (config.export_results) {
         io::export_workloads(config.export_dir, database, workloads.range.queries, workloads.knn,
-                             workloads.join);
+                             workloads.similarity);
         std::cout << "workloads written to " << config.export_dir.string() << '\n';
     }
 

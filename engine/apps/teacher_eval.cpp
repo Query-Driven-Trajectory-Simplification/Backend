@@ -8,12 +8,12 @@
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/evaluator/combined.hpp"
 #include "backend/engine/evaluator/evaluator.hpp"
-#include "backend/engine/evaluator/join.hpp"
 #include "backend/engine/evaluator/range.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/pipeline/config.hpp"
 #include "backend/engine/pipeline/test_workloads.hpp"
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/query/similarity.hpp"
 #include "backend/engine/selection/bottom_up.hpp"
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/selector.hpp"
@@ -56,7 +56,7 @@ struct Args {
     std::optional<std::vector<double>> shares;       // config: budget_shares
     std::vector<std::string> arms{teacher::kArms.begin(), teacher::kArms.end()};
     bool baselines = true;
-    std::optional<std::vector<double>> train_eps;    // config: teacher.extra_join_eps_m
+    std::optional<std::vector<double>> train_eps;    // config: teacher.extra_similarity_eps_m
     std::optional<std::vector<double>> term_weights; // config: teacher.term_weights
     std::vector<double> eval_eps{kEvalEps.begin(), kEvalEps.end()};
     bool range_robustness = false;
@@ -118,7 +118,7 @@ Args parse_args(int argc, char **argv) {
             args.term_weights = parse_list<double>(value());
             if (args.term_weights->size() < 4 || args.term_weights->size() > teacher::kTermCount)
                 throw std::invalid_argument(
-                    "--term-weights takes kNN,range,where,join[,shape[,margin]]");
+                    "--term-weights takes kNN,range,where,similarity[,shape[,margin]]");
         } else if (key == "--range-robustness")
             args.range_robustness = true;
         else if (key == "--no-baselines")
@@ -142,7 +142,7 @@ pipeline::Config effective_config(const Args &args) {
     if (args.shares)
         config.budget_shares = *args.shares;
     if (args.train_eps)
-        config.teacher.extra_join_eps_m = *args.train_eps;
+        config.teacher.extra_similarity_eps_m = *args.train_eps;
     if (args.term_weights) {
         config.teacher.term_weights.fill(0.0);
         std::ranges::copy(*args.term_weights, config.teacher.term_weights.begin());
@@ -248,10 +248,10 @@ std::uint64_t kept_hash(const KeptPointsPerTrajectory &kept) {
     return hash;
 }
 
-// Whether the teacher trained on the join at eps_m
+// Whether the teacher trained on the similarity at eps_m
 bool trained_on(const pipeline::Config &config, double eps_m) {
-    const auto extra = pipeline::teacher_extra_join_eps_m(config);
-    return eps_m == config.join.eps_m || std::ranges::find(extra, eps_m) != extra.end();
+    const auto extra = pipeline::teacher_extra_similarity_eps_m(config);
+    return eps_m == config.similarity.eps_m || std::ranges::find(extra, eps_m) != extra.end();
 }
 
 std::ofstream open_csv(const std::filesystem::path &file, const std::string &header) {
@@ -435,18 +435,20 @@ int main(int argc, char **argv) try {
     const auto all = io::load_trajectories(base_config.data_path);
     std::cerr << std::format("loaded {} trajectories, {} points\n", all.size(), all.num_points());
 
-    auto results =
-        open_csv(args.out / "results.csv",
-                 "seed,share,arm,budget,knn_recall,range_f1,where_avg_hit,join_f1,"
-                 "where_within_radius,join_micro_f1,norm_knn,norm_range,norm_where,norm_join,"
-                 "J4,J_T,eval_s,norm_join_main,J_T4");
+    auto results = open_csv(
+        args.out / "results.csv",
+        "seed,share,arm,budget,knn_recall,range_f1,where_avg_hit,similarity_f1,"
+        "where_within_radius,similarity_micro_f1,norm_knn,norm_range,norm_where,norm_similarity,"
+        "J4,J_T,eval_s,norm_similarity_main,J_T4");
     auto floors =
-        open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_avg_hit,join_f1");
-    auto thresholds = open_csv(args.out / "thresholds.csv",
-                               "seed,share,arm,eps_m,join_f1,norm_join,recall,teacher_threshold");
-    auto terms = open_csv(args.out / "terms.csv",
-                          "seed,share,arm,teacher_knn,teacher_range,teacher_where,teacher_join,"
-                          "norm_knn,norm_range,norm_where,norm_join,teacher_shape,teacher_margin");
+        open_csv(args.out / "floors.csv", "seed,knn_recall,range_f1,where_avg_hit,similarity_f1");
+    auto thresholds =
+        open_csv(args.out / "thresholds.csv",
+                 "seed,share,arm,eps_m,similarity_f1,norm_similarity,recall,teacher_threshold");
+    auto terms =
+        open_csv(args.out / "terms.csv",
+                 "seed,share,arm,teacher_knn,teacher_range,teacher_where,teacher_similarity,"
+                 "norm_knn,norm_range,norm_where,norm_similarity,teacher_shape,teacher_margin");
     auto budgets = open_csv(args.out / "budgets.csv", "seed,share,arm,points,budget");
     auto timings = open_csv(args.out / "timings.csv", "seed,step,seconds");
     auto hashes = open_csv(args.out / "kept_hashes.csv", "seed,share,arm,hash");
@@ -520,11 +522,12 @@ int main(int argc, char **argv) try {
         start = std::chrono::steady_clock::now();
         const auto pool = core::subset(all, parts.queries);
         const pipeline::TestWorkloads test_workloads(db, pool, config);
-        // Held-out joins at other thresholds: does the join gain hold beyond the ones trained on?
-        std::vector<query::JoinWorkload> other_joins;
+        // Held-out similarities at other thresholds: does the similarity gain hold beyond the ones
+        // trained on?
+        std::vector<query::SimilarityWorkload> other_similarities;
         for (const double eps : args.eval_eps) {
-            other_joins.push_back(query::generate_join_queries(
-                db, pool, {.query_count = config.join.query_count, .eps_m = eps}, seed));
+            other_similarities.push_back(query::generate_similarity_queries(
+                db, pool, {.query_count = config.similarity.query_count, .eps_m = eps}, seed));
         }
         timings << std::format("{},test_workloads,{:.2f}\n", seed, core::seconds_since(start));
 
@@ -532,10 +535,10 @@ int main(int argc, char **argv) try {
         const auto &scoring = config.where_scoring;
         const auto floor = evaluator::Evaluator(db, floor_db, test, scoring).evaluate().scores;
         floors << std::format("{},{},{},{},{}\n", seed, floor.knn.recall_at_k, floor.range_f1,
-                              floor.where.average_hit, floor.join.f1);
+                              floor.where.average_hit, floor.similarity.f1);
         std::vector<double> other_floor;
-        for (const auto &workload : other_joins)
-            other_floor.push_back(evaluator::evaluate_join(floor_db, workload).f1);
+        for (const auto &workload : other_similarities)
+            other_floor.push_back(evaluator::evaluate_similarity(floor_db, workload).f1);
 
         std::optional<RangeRobustnessSuites> rr_suites;
         if (args.range_robustness)
@@ -553,32 +556,34 @@ int main(int argc, char **argv) try {
                 return evaluator::normalize(teacher_metrics[t], teacher_floors[t]);
             };
             // J_T without the query-free terms: the training counterpart of J4
-            const double j_t4 = (norm(teacher::Objective::Knn) + norm(teacher::Objective::Range) +
-                                 norm(teacher::Objective::Where) + norm(teacher::Objective::Join)) /
-                                4.0;
+            const double j_t4 =
+                (norm(teacher::Objective::Knn) + norm(teacher::Objective::Range) +
+                 norm(teacher::Objective::Where) + norm(teacher::Objective::Similarity)) /
+                4.0;
             results << std::format(
                 "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{:.2f},{},{}\n", seed, arm.share,
                 arm.name, allocation::total_budget(db, arm.share), scores.knn.recall_at_k,
-                scores.range_f1, scores.where.average_hit, scores.join.f1,
-                scores.where.within_radius, scores.join.micro_f1, normalized.knn, normalized.range,
-                normalized.where, normalized.join, normalized.combined, arm.j_t,
-                core::seconds_since(start), normalized.join_f1, j_t4);
+                scores.range_f1, scores.where.average_hit, scores.similarity.f1,
+                scores.where.within_radius, scores.similarity.micro_f1, normalized.knn,
+                normalized.range, normalized.where, normalized.similarity, normalized.combined,
+                arm.j_t, core::seconds_since(start), normalized.similarity_f1, j_t4);
 
-            for (std::size_t k = 0; k < other_joins.size(); ++k) {
-                const auto &workload = other_joins[k];
-                const auto join_scores = evaluator::evaluate_join(compressed, workload);
+            for (std::size_t k = 0; k < other_similarities.size(); ++k) {
+                const auto &workload = other_similarities[k];
+                const auto similarity_scores = evaluator::evaluate_similarity(compressed, workload);
                 const bool teacher_threshold = trained_on(config, workload.eps_m);
-                thresholds << std::format("{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name,
-                                          workload.eps_m, join_scores.f1,
-                                          evaluator::normalize(join_scores.f1, other_floor[k]),
-                                          join_scores.recall, teacher_threshold ? 1 : 0);
+                thresholds << std::format(
+                    "{},{},{},{},{},{},{},{}\n", seed, arm.share, arm.name, workload.eps_m,
+                    similarity_scores.f1,
+                    evaluator::normalize(similarity_scores.f1, other_floor[k]),
+                    similarity_scores.recall, teacher_threshold ? 1 : 0);
             }
             terms << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}\n", seed, arm.share,
                                  arm.name, norm(teacher::Objective::Knn),
                                  norm(teacher::Objective::Range), norm(teacher::Objective::Where),
-                                 norm(teacher::Objective::Join), normalized.knn, normalized.range,
-                                 normalized.where, normalized.join, norm(teacher::Objective::Shape),
-                                 norm(teacher::Objective::Margin));
+                                 norm(teacher::Objective::Similarity), normalized.knn,
+                                 normalized.range, normalized.where, normalized.similarity,
+                                 norm(teacher::Objective::Shape), norm(teacher::Objective::Margin));
             if (rr_suites) {
                 const auto seg = evaluate_seg_range(compressed, rr_suites->seg1k);
                 const double f500 =
@@ -607,8 +612,9 @@ int main(int argc, char **argv) try {
                                            db.trajectory(i).size(), arm.kept[i].size());
             for (auto *out : {&results, &thresholds, &terms, &budgets})
                 out->flush();
-            std::cerr << std::format("seed {} {} {:g}: J4 {:.4f}, join {:.4f}\n", seed, arm.name,
-                                     arm.share, normalized.combined, normalized.join);
+            std::cerr << std::format("seed {} {} {:g}: J4 {:.4f}, similarity {:.4f}\n", seed,
+                                     arm.name, arm.share, normalized.combined,
+                                     normalized.similarity);
         }
         timings.flush();
         floors.flush();

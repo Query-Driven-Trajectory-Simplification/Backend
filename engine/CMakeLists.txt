@@ -34,8 +34,8 @@ add_library(engine
     src/evaluator/where.cpp
     src/query/range_query.cpp
     src/evaluator/range.cpp
-    src/query/join.cpp
-    src/evaluator/join.cpp
+    src/query/similarity.cpp
+    src/evaluator/similarity.cpp
     src/evaluator/combined.cpp
     src/teacher/workloads.cpp
     src/teacher/objective.cpp
@@ -89,7 +89,7 @@ add_executable(engine_tests
     tests/io/parquet_loader_test.cpp
     tests/pipeline/config_test.cpp
     tests/query/continuous_frechet_test.cpp
-    tests/query/join_test.cpp
+    tests/query/similarity_test.cpp
     tests/query/knn_test.cpp
     tests/query/range_test.cpp
     tests/query/where_test.cpp

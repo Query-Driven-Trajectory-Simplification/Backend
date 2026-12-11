@@ -87,29 +87,29 @@ void parse_where_scoring_config(Config &config, const json &scoring) {
                                     "and 0 <= min_tolerance_m < max_tolerance_m");
 }
 
-void parse_join_config(Config &config, const json &join) {
-    validate_keys(join, {"query_count", "eps_m", "score_eps_m"}, "join");
-    config.join.query_count = join.value("query_count", config.join.query_count);
-    config.join.eps_m = join.value("eps_m", config.join.eps_m);
-    config.join_score_eps_m = join.value("score_eps_m", config.join_score_eps_m);
-    query::check_extra_thresholds(config.join_score_eps_m, config.join.eps_m,
-                                  "config: join.score_eps_m");
+void parse_similarity_config(Config &config, const json &similarity) {
+    validate_keys(similarity, {"query_count", "eps_m", "score_eps_m"}, "similarity");
+    config.similarity.query_count = similarity.value("query_count", config.similarity.query_count);
+    config.similarity.eps_m = similarity.value("eps_m", config.similarity.eps_m);
+    config.similarity_score_eps_m = similarity.value("score_eps_m", config.similarity_score_eps_m);
+    query::check_extra_thresholds(config.similarity_score_eps_m, config.similarity.eps_m,
+                                  "config: similarity.score_eps_m");
 }
 
 void parse_teacher_config(Config &config, const json &section) {
-    validate_keys(
-        section,
-        {"enabled", "cache_dir", "arms", "range_query_count", "extra_join_eps_m", "term_weights"},
-        "teacher");
+    validate_keys(section,
+                  {"enabled", "cache_dir", "arms", "range_query_count", "extra_similarity_eps_m",
+                   "term_weights"},
+                  "teacher");
     auto &t = config.teacher;
     t.enabled = section.value("enabled", t.enabled);
     t.cache_dir = section.value("cache_dir", t.cache_dir.string());
     t.arms = section.value("arms", t.arms);
     t.range_query_count = section.value("range_query_count", t.range_query_count);
-    if (section.contains("extra_join_eps_m"))
-        t.extra_join_eps_m = section["extra_join_eps_m"].get<std::vector<double>>();
+    if (section.contains("extra_similarity_eps_m"))
+        t.extra_similarity_eps_m = section["extra_similarity_eps_m"].get<std::vector<double>>();
     if (section.contains("term_weights")) {
-        // kNN, range, where, join, then optionally shape and margin (default 0)
+        // kNN, range, where, similarity, then optionally shape and margin (default 0)
         const auto weights = section["term_weights"].get<std::vector<double>>();
         if (weights.size() < 4 || weights.size() > teacher::kTermCount)
             throw std::invalid_argument("config: teacher.term_weights takes 4 to 6 weights");
@@ -117,9 +117,9 @@ void parse_teacher_config(Config &config, const json &section) {
         std::ranges::copy(weights, t.term_weights.begin());
     }
     teacher::check_term_weights(t.term_weights);
-    if (t.extra_join_eps_m)
-        query::check_extra_thresholds(*t.extra_join_eps_m, config.join.eps_m,
-                                      "config: teacher.extra_join_eps_m");
+    if (t.extra_similarity_eps_m)
+        query::check_extra_thresholds(*t.extra_similarity_eps_m, config.similarity.eps_m,
+                                      "config: teacher.extra_similarity_eps_m");
     if (t.cache_dir.empty())
         throw std::invalid_argument("config: teacher.cache_dir must not be empty");
     if (t.enabled && t.arms.empty())
@@ -149,7 +149,7 @@ Config parse_config(const json &data) {
     validate_keys(data,
                   {"data_path", "export_results", "export_dir", "seed", "budget_shares",
                    "allocation_alphas", "algorithms", "split", "knn", "range", "where",
-                   "where_scoring", "join", "teacher", "student"},
+                   "where_scoring", "similarity", "teacher", "student"},
                   "root");
     Config config;
 
@@ -182,7 +182,7 @@ Config parse_config(const json &data) {
     parse_range_config(config, data.value("range", json::object()));
     parse_where_config(config, data.value("where", json::object()));
     parse_where_scoring_config(config, data.value("where_scoring", json::object()));
-    parse_join_config(config, data.value("join", json::object()));
+    parse_similarity_config(config, data.value("similarity", json::object()));
     parse_teacher_config(config, data.value("teacher", json::object()));
     parse_student_config(config, data.value("student", json::object()));
 
@@ -232,16 +232,16 @@ Config load_config(const std::filesystem::path &path) {
     }
 }
 
-std::vector<double> teacher_extra_join_eps_m(const Config &config) {
-    return config.teacher.extra_join_eps_m.value_or(config.join_score_eps_m);
+std::vector<double> teacher_extra_similarity_eps_m(const Config &config) {
+    return config.teacher.extra_similarity_eps_m.value_or(config.similarity_score_eps_m);
 }
 
 teacher::WorkloadConfig teacher_workload_config(const Config &config) {
     auto range = config.range;
     range.query_count = config.teacher.range_query_count;
     return {.k = config.knn.k,
-            .join_eps_m = config.join.eps_m,
-            .extra_join_eps_m = teacher_extra_join_eps_m(config),
+            .similarity_eps_m = config.similarity.eps_m,
+            .extra_similarity_eps_m = teacher_extra_similarity_eps_m(config),
             .range = range,
             .where = config.where};
 }

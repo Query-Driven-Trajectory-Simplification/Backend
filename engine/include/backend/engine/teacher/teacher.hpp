@@ -35,8 +35,8 @@ struct TeacherConfig {
     std::filesystem::path cache_dir = "cache";
     std::vector<std::string> arms{"BUDGET_CHOICE", "BUDGET_LOOP"};
     std::size_t range_query_count = kRangeQueryCount;
-    // Unset: join.score_eps_m, the thresholds J4 averages over
-    std::optional<std::vector<double>> extra_join_eps_m;
+    // Unset: similarity.score_eps_m, the thresholds J4 averages over
+    std::optional<std::vector<double>> extra_similarity_eps_m;
     TermWeights term_weights{1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
 };
 

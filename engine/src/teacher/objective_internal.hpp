@@ -9,7 +9,7 @@
 
 namespace teacher::detail {
 
-inline constexpr std::size_t kMaxJoinTerms = 8;
+inline constexpr std::size_t kMaxSimilarityTerms = 8;
 // Relative margin for certificates, far above the decision predicate's 1e-12 rounding slack
 inline constexpr double kCertificateMargin = 1e-9;
 // Cached kNN distances are upper bounds on a fixed millimetre grid.
@@ -30,13 +30,13 @@ inline double f1_of(std::size_t hits, std::size_t found, std::size_t expected) {
     return 2.0 * static_cast<double>(hits) / static_cast<double>(found + expected);
 }
 
-// The join metric from each term's sum of F1 over its counted slots
+// The similarity metric from each term's sum of F1 over its counted slots
 inline double mean_f1(const Objective &objective, std::span<const double> sum,
                       std::span<const long> counted) {
-    std::array<double, kMaxJoinTerms> f1s{};
+    std::array<double, kMaxSimilarityTerms> f1s{};
     for (std::size_t k = 0; k < sum.size(); ++k)
         f1s[k] = counted[k] ? sum[k] / static_cast<double>(counted[k]) : 0.0;
-    return objective.join_value(std::span(f1s).first(sum.size()));
+    return objective.similarity_value(std::span(f1s).first(sum.size()));
 }
 
 } // namespace teacher::detail

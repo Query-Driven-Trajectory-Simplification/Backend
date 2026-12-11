@@ -23,7 +23,8 @@ class Greedy {
     std::vector<std::size_t> sequence(std::size_t limit, std::span<const std::size_t> fill) const;
 
     // Adaptive joint greedy sequence: at each step picks the point maximizing exact
-    // Range + Where + Shape (max + arc) + Margin (kNN + Join) across Range+Where and segment splits
+    // Range + Where + Shape (max + arc) + Margin (kNN + Similarity) across Range+Where and segment
+    // splits
     std::vector<std::size_t> joint_sequence(std::size_t limit,
                                             std::span<const std::size_t> fill) const;
 

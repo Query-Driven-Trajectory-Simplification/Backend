@@ -6,10 +6,10 @@ meant to be a target that a learned model can later imitate.
 
 It sees **only the database** (the 85% split) and workloads built from it with their own seeds. It
 never sees the held-out query pool that the pipeline scores on, and it trains for that setting:
-its kNN and join queries are original trajectories against the simplified database. Budgets start
+its kNN and similarity queries are original trajectories against the simplified database. Budgets start
 from equal shares (α = 0) and are redistributed within the same total.
 
-Self-trained options (compressed kNN queries, a `Self` join term, the held-out term next to it, the
+Self-trained options (compressed kNN queries, a `Self` similarity term, the held-out term next to it, the
 per-trajectory kNN term) and the arms `EQUAL_CHOICE`, `EQUAL_CHOICE_RDP_PARTNERS`, `EQUAL_LOOP`,
 `BUDGET_LOOP_REALLOCATE`, `BUDGET_LOOP_SHUFFLED` and `BUDGET_LOOP_NO_UPDATE` were removed on
 2026-11-22; they are in git history before that date.
@@ -23,7 +23,7 @@ smallest millimetre-grid radius accepted by the Fréchet decision predicate, wit
 ordered by database index. This replaces evaluator-specific overlapping intervals and the
 tracker's independently bisected scalar distances. Rankings near ties can change; V6 caches
 rebuild the reference neighbours, and earlier kNN/J4 results should be rerun. Generic Fréchet
-distances and join decisions are unchanged. Limited kNN watch lists remain an approximation.
+distances and similarity decisions are unchanged. Limited kNN watch lists remain an approximation.
 
 ## How it fits together
 
@@ -50,7 +50,7 @@ Files:
 |---|---|
 | `workloads.hpp/.cpp` | The teacher's training workloads, ranked neighbours, and on-disk caches |
 | `objective.hpp/.cpp` | `Objective`, J_T, `DeviationProfile`, and screening/certificate helpers |
-| `states.cpp`, `objective_internal.hpp` | Incremental `RangeState`, `JoinState`, and `KnnState` trackers and shared helpers |
+| `states.cpp`, `objective_internal.hpp` | Incremental `RangeState`, `SimilarityState`, and `KnnState` trackers and shared helpers |
 | `curves.hpp/.cpp` | Value curves and the budget allocator |
 | `greedy.hpp/.cpp` | Query-aware greedy selectors (`GREEDY`, `GREEDY_JOINT`) and free-knot refine/trade proposals |
 | `trade_matching.hpp` | Profitable buyer/seller matching helper for 1-point budget trades |
@@ -66,9 +66,9 @@ Files:
 - **Normalised metric:** `(metric − floor) / (1 − floor)`. 0 means no better than endpoints only;
   1 means as good as the original.
 - **J4:** the pipeline's score on the held-out test workloads: the equal mean of four normalised
-  metrics (kNN, range, where, join). The join term compares original trajectories from the
-  held-out query pool with the simplified database (averaged over `join.eps_m` and
-  `join.score_eps_m`), so all four terms are held out.
+  metrics (kNN, range, where, similarity). The similarity term compares original trajectories from
+  the held-out query pool with the simplified database (averaged over `similarity.eps_m` and
+  `similarity.score_eps_m`), so all four terms are held out.
 - **J_T:** the teacher's own score on its training workloads: J4's four terms on the database's
   own queries, plus the query-free shape and margin terms, weighted by `term_weights`. `teacher_eval`
   also writes `J_T4`, the equal mean of the four J4-like terms, so training gains can be compared
@@ -78,19 +78,20 @@ Files:
   and trades track it with `KnnState`. Value curves use a per-trajectory check instead (is the
   simplified neighbour still within the query's original cutoff?), since they score trajectories
   one at a time.
-- **J_T's join term:** held out. Every database trajectory acts as an original query against its
-  compressed partners, so each pair is tested once in each direction and a trajectory's own choice
-  only affects its partners' F1. This is the database-only stand-in for the held-out join; the
-  teacher still never sees the query pool. A trajectory's join outcomes do not depend on the
-  others' choices, so only range F1 and ranking kNN couple trajectories.
-- **Join terms:** by default the teacher trains on `join.eps_m` and `join.score_eps_m`, the
-  thresholds J4 averages over, so the join gain is not fitted to one threshold.
-  `teacher.extra_join_eps_m` (or `teacher_eval --train-eps`) overrides the extra thresholds. Like
-  J4's join grid, each term's macro F1 is normalised by its own endpoints-only floor and the terms
-  are averaged equally. A term without true pairs is left out, as J4 skips NaN entries.
-- **Join pairs:** the teacher uses every pair at each of its thresholds, because whoever
-  compresses the database knows all of it. Whether the join gain generalises to thresholds the
-  teacher never saw is tested in `teacher_eval` at 75, 125 and 175 m, between the trained ones.
+- **J_T's similarity term:** held out. Every database trajectory acts as an original query against
+  its compressed partners, so each pair is tested once in each direction and a trajectory's own
+  choice only affects its partners' F1. This is the database-only stand-in for the held-out
+  similarity query; the teacher still never sees the query pool. A trajectory's similarity outcomes
+  do not depend on the others' choices, so only range F1 and ranking kNN couple trajectories.
+- **Similarity terms:** by default the teacher trains on `similarity.eps_m` and
+  `similarity.score_eps_m`, the thresholds J4 averages over, so the similarity gain is not fitted
+  to one threshold. `teacher.extra_similarity_eps_m` (or `teacher_eval --train-eps`) overrides the
+  extra thresholds. Like J4's similarity grid, each term's macro F1 is normalised by its own
+  endpoints-only floor and the terms are averaged equally. A term without true pairs is left out,
+  as J4 skips NaN entries.
+- **Similarity pairs:** the teacher uses every pair at each of its thresholds, because whoever
+  compresses the database knows all of it. Whether the similarity gain generalises to thresholds
+  the teacher never saw is tested in `teacher_eval` at 75, 125 and 175 m, between the trained ones.
 - **Arm:** one named output of the teacher, e.g. `BUDGET_LOOP_REFINE`.
 
 ---
@@ -117,7 +118,7 @@ Files:
 Range macro F1 depends on how many trajectories still answer each box, so the marginal reward
 for recovering one trajectory depends on the others. Ranking kNN also depends on competing
 trajectories: a neighbour drops out of a query's top k when a competitor moves closer. The
-held-out join does not couple trajectories. These dependencies make the best method for i depend
+held-out similarity term does not couple trajectories. These dependencies make the best method for i depend
 on the current choices elsewhere in the database.
 
 ### The steps
@@ -151,17 +152,17 @@ with the same total budget.
 of its other methods makes the tracked J_T highest, given what everyone else currently uses;
 repeat until nobody wants to switch.
 
-1. **Who is visited:** every trajectory with a range membership, a join link, a watching kNN
+1. **Who is visited:** every trajectory with a range membership, a similarity link, a watching kNN
    query, or any trajectory when shape or margin is weighted.
 2. **Setup:** every distinct candidate is prepared once, with its separable value, kNN distances
-   to the queries watching it, box coverage and join outcomes; none depend on the others. A
-   `JoinState`, a `RangeState` and a `KnnState` hold the current state.
+   to the queries watching it, box coverage and similarity outcomes; none depend on the others. A
+   `SimilarityState`, a `RangeState` and a `KnnState` hold the current state.
 3. **One pass:** visit those trajectories in random order. For trajectory i and each of its other
    distinct candidate kept sets c:
 
    ```
    gain(c) = [separable(i, c) − separable(i, current)]   where, shape, margin
-           + join.propose(i, outcomes).gain              exact change in the join F1
+           + similarity.propose(i, outcomes).gain        exact change in the similarity F1
            + range.propose(i, coverage).gain             exact change in range macro F1
            + knn.propose(i, distances)                   ranking kNN change
    ```
@@ -186,7 +187,7 @@ optimisation terms this is coordinate ascent; in game-theory terms, best-respons
 ### Why it is fast
 The trackers keep every pair's outcome, every box's count and every query's ranking, so testing
 one switch only rescores that trajectory's own pairs, boxes and watchers, and the result is exact
-for range and join: the tests check it against a full recompute.
+for range and similarity: the tests check it against a full recompute.
 
 ---
 
@@ -206,15 +207,15 @@ on disk.
 
 | Struct | Fields | Meaning |
 |---|---|---|
-| `WorkloadConfig` | `k`, `join_eps_m`, `extra_join_eps_m`, `range`, `where` | Settings, taken from the pipeline config (`knn.k`, `join.eps_m`, `teacher.extra_join_eps_m` or else `join.score_eps_m`, `range` with the teacher's own query count, `where`) |
+| `WorkloadConfig` | `k`, `similarity_eps_m`, `extra_similarity_eps_m`, `range`, `where` | Settings, taken from the pipeline config (`knn.k`, `similarity.eps_m`, `teacher.extra_similarity_eps_m` or else `similarity.score_eps_m`, `range` with the teacher's own query count, `where`) |
 | `KnnEntry` | `valid`, `top`, `cutoff` | Database trajectory e as a kNN query: its k nearest other trajectories, and `cutoff`, the Fréchet distance to the (k+1)th. `valid = false` if it has fewer than k+1 neighbours. |
-| `JoinPair` | `i < j` | A pair of database trajectories |
-| `ExtraJoin` | `eps_m`, `positives`, `negatives` | The join pairs at one extra threshold, all of them used |
-| `TeacherWorkloads` | `knn`, `ranked`, `positives`, `negatives`, `extra_joins`, `range`, `where`, plus the settings | Everything the objective needs (`ranked` populated by `add_ranked_neighbours`, cached in `teacher_ranked_seed<seed>_d<depth>.bin`) |
+| `SimilarityPair` | `i < j` | A pair of database trajectories |
+| `ExtraSimilarity` | `eps_m`, `positives`, `negatives` | The similarity pairs at one extra threshold, all of them used |
+| `TeacherWorkloads` | `knn`, `ranked`, `positives`, `negatives`, `extra_similarities`, `range`, `where`, plus the settings | Everything the objective needs (`ranked` populated by `add_ranked_neighbours`, cached in `teacher_ranked_seed<seed>_d<depth>.bin`) |
 
-**Positives** are true join pairs: the originals are within `join_eps_m` (continuous Fréchet).
-**Negatives** are candidate pairs whose endpoints are within `join_eps_m`, but whose originals are
-not. They matter because the join metric is F1: simplification can make negatives falsely match.
+**Positives** are true similarity pairs: the originals are within `similarity_eps_m` (continuous Fréchet).
+**Negatives** are candidate pairs whose endpoints are within `similarity_eps_m`, but whose originals are
+not. They matter because the similarity metric is F1: simplification can make negatives falsely match.
 
 ### `load_or_build_workloads(db, config, seed, cache_dir)` — public
 
@@ -222,14 +223,14 @@ not. They matter because the join metric is F1: simplification can make negative
 - **Computation:**
   1. Fingerprints the database (`fingerprint`) and looks for `cache_dir/teacher_cache_seed<seed>.bin`.
   2. Calls `load`. If the file matches the current workload version (V6, continuous Fréchet),
-     fingerprint, seed, `k`, and `join_eps_m`, it uses the cached kNN entries and pairs. Older cache
+     fingerprint, seed, `k`, and `similarity_eps_m`, it uses the cached kNN entries and pairs. Older cache
      versions are rebuilt once because their metadata-only fingerprints cannot verify the point contents.
   3. Otherwise, it builds everything with `build_knn` and `collect_pairs`, then `save`s it.
   4. Always regenerates the range boxes and where probes. They are fast, and use their own seeds
      (`seed + 7001` and `seed + 7002`). Range draws its acceptance stream from its seed + 1, the
      same stream as where's; harmless, and kept so existing workloads and results stay valid.
-  5. Always regenerates the extra joins, one self join per extra threshold. They are not cached, so
-     changing the thresholds does not invalidate the kNN cache.
+  5. Always regenerates the extra similarity thresholds, one self-similarity pass per extra
+     threshold. They are not cached, so changing the thresholds does not invalidate the kNN cache.
 - **Output:** a `TeacherWorkloads`. It prints whether the cache was hit, and the counts.
 
 ### `fingerprint(db)` — internal
@@ -259,12 +260,12 @@ not. They matter because the join metric is F1: simplification can make negative
 
 ### `collect_pairs(db, eps_m, positives, negatives)` — internal
 
-- **Why:** this gives the join term its training pairs: what should match (positives) and what
+- **Why:** this gives the similarity term its training pairs: what should match (positives) and what
   shouldn't (negatives).
 - **Input:** the database, the threshold, and output vectors.
 - **Computation:** scans all unordered pairs `(i, j)` in parallel, pruning pairs whose endpoints
   exceed `eps_m`, and splits remaining pairs into `positives` (matching under
-  `continuous_frechet_within`) and `negatives`. The pairs at `join_eps_m` are cached; the extra
+  `continuous_frechet_within`) and `negatives`. The pairs at `similarity_eps_m` are cached; the extra
   thresholds are collected on every load.
 - **Output:** the filled vectors.
 
@@ -286,7 +287,7 @@ not. They matter because the join metric is F1: simplification can make negative
 
 ### Why
 
-This is the score the teacher maximises on its training workloads. kNN, range, where and join
+This is the score the teacher maximises on its training workloads. kNN, range, where and similarity
 use J4's metric definitions on database queries; the value curves use a per-trajectory kNN check
 instead. Improvements on training workloads must still be checked against held-out J4.
 
@@ -298,9 +299,9 @@ Six terms, each normalised `(metric − floor) / (1 − floor)`, then averaged w
 | kNN | recall@k of each database query, as original, ranked on the compressed database (`knn_recall`, tracked by `KnnState`) | recall@k |
 | Range | average `2 * found / (reference size + found)` over boxes with nonempty references | range macro F1 |
 | Where | average-hit ramp over i's probes: `clamp((max − err) / (max − min), 0, 1)` | where average-hit |
-| Join | held-out macro F1 per threshold (original query, compressed partner, both directions), each normalised by its floor, then averaged | J4's join grid mean, computed the same way |
+| Similarity | held-out macro F1 per threshold (original query, compressed partner, both directions), each normalised by its floor, then averaged | J4's similarity grid mean, computed the same way |
 | Shape | average of the ramp (`min_shape_m`–`max_shape_m`, 25–200 m on GeoLife) on `DeviationProfile::max_m` and its arc-length-weighted ramp `arc_shape`, averaged over trajectories | none: a prior for queries the workloads lack |
-| Margin | combines kNN margins (average of `survive(max_m)` and `survive(rms_m)` over `workloads.ranked`) with join boundary margins (`survive(max_m)` over ranked neighbours within `2·eps`), where `survive(dev, gap)` is 1 for `dev ≤ gap`, else ½(1 + gap / dev) | held-out kNN and join: whether i's rank/threshold side survives deviation |
+| Margin | combines kNN margins (average of `survive(max_m)` and `survive(rms_m)` over `workloads.ranked`) with similarity boundary margins (`survive(max_m)` over ranked neighbours within `2·eps`), where `survive(dev, gap)` is 1 for `dev ≤ gap`, else ½(1 + gap / dev) | held-out kNN and similarity: whether i's rank/threshold side survives deviation |
 
 `simplification_bound` is an upper bound on the continuous Fréchet distance between a trajectory
 and its simplification (`certificate_test.cpp`), so for any query Q, |d(Q, simplified i) − d(Q, i)|
@@ -309,7 +310,7 @@ them the teacher starved trajectories its training workloads never touch. The we
 on pseudo-held-out splits of the database and confirmed on four seeds (research notes, 2026-11-22).
 
 Where, shape and margin are **separable**. Range macro F1 and ranking kNN depend on other
-trajectories; the join and kNN are tracked incrementally during the loop and trades.
+trajectories; similarity and kNN are tracked incrementally during the loop and trades.
 
 Why range has no false positives: kept points are a subset of the original points, so a simplified
 trajectory can't have a point in a box the original had none in.
@@ -329,11 +330,11 @@ trajectory can't have a point in a box the original had none in.
   once for curve scoring; the loop prepares every distinct candidate of every trajectory once and
   shares duplicate views.
 
-### Range and join helpers — internal
+### Range and similarity helpers — internal
 
 - `range_f1` and `range_marginal`: per-box F1 and the gain from recovering one more trajectory.
-- `f1_of`: per-trajectory join F1, `2·hits / (found + expected)`. This is exactly the formula in
-  the engine's join evaluator.
+- `f1_of`: per-trajectory similarity F1, `2·hits / (found + expected)`. This is exactly the formula
+  in the engine's similarity evaluator.
 
 ### `Objective(db, workloads, config)` — constructor
 
@@ -351,13 +352,13 @@ trajectory can't have a point in a box the original had none in.
   3. **Groups where probes** per trajectory in `m_sorted_probes[i]` (sorted by timestamp), with
      `m_where_weight = 1 / trajectories with probes` (averaged per trajectory, like the
      evaluator).
-  4. **Builds the join links.** Positives first, then negatives. Each pair is linked from both sides
-     in `m_links` and bracketed in `m_pair_lower`/`m_pair_upper`. `m_truth[slot]` counts positives per
-     query slot.
-  5. **Floors:** each join term's macro F1 with endpoints only gives `m_join_floor`, and
-     `m_join_weight[k] = 1 / (terms with true pairs · (1 − floor_k))`, so the join metric is already
-     normalised and 0 at the floor. Then `metrics(endpoints)` gives each metric's floor. If a floor
-     is already 1, it throws, because that metric can't be normalised.
+  4. **Builds the similarity links.** Positives first, then negatives. Each pair is linked from both
+     sides in `m_links` and bracketed in `m_pair_lower`/`m_pair_upper`. `m_truth[slot]` counts
+     positives per query slot.
+  5. **Floors:** each similarity term's macro F1 with endpoints only gives `m_similarity_floor`, and
+     `m_similarity_weight[k] = 1 / (terms with true pairs · (1 − floor_k))`, so the similarity
+     metric is already normalised and 0 at the floor. Then `metrics(endpoints)` gives each metric's
+     floor. If a floor is already 1, it throws, because that metric can't be normalised.
   6. **Scales:** `m_scale[m] = weight_m / (Σ weights · (1 − floor_m))`. This applies the
      normalisation and the weighted average in one factor.
   7. **`m_endpoint_separable[i]`:** trajectory i's scaled separable terms with endpoints only. Subtracting it makes
@@ -376,7 +377,7 @@ trajectory can't have a point in a box the original had none in.
     probes times `m_where_weight`.
   - **Shape and margin**, when weighted: computes (or reuses) `deviation_profile` once, then fills
     both terms via `fill_shape_margin`.
-- **Output:** `Terms`, with i's raw separable contributions (range and join slots 0).
+- **Output:** `Terms`, with i's raw separable contributions (range and similarity slots 0).
 
 ### `separable(i, kept)` — public
 
@@ -391,14 +392,15 @@ trajectory can't have a point in a box the original had none in.
 - **Why:** the value curves need one number per (trajectory, candidate), computed without knowing
   what the other trajectories will choose.
 - **Input:** trajectory index, a prepared candidate view, fixed partner views (empty means
-  original partners), and an optional `JoinState` built on those partners. Partners enter the range
-  marginals and, via `JoinState`, the join marginals.
+  original partners), and an optional `SimilarityState` built on those partners. Partners enter the
+  range marginals and, via `SimilarityState`, the similarity marginals.
 - **Computation:** `separable(i, candidate)`, plus the per-trajectory kNN check over i's
   memberships, plus the marginal range F1 of covering i against the partners, plus the exact
-  marginal held-out join F1 on i's partners' slots (`JoinState::gain`) when `JoinState` is given.
+  marginal held-out similarity F1 on i's partners' slots (`SimilarityState::gain`) when
+  `SimilarityState` is given.
 - **Output:** an approximate per-trajectory score: range is marginal against fixed partners and
   kNN ignores competitors. The loop corrects both.
-- `prepare_independent` computes the range, where and join terms once, together with
+- `prepare_independent` computes the range, where and similarity terms once, together with
   the upper bound used to order candidates. `independent_value(score, beat)` reuses those terms
   while checking kNN, so a candidate is not rescored just because its bound was promising. The
   prepared score borrows its candidate's coordinates and must be used before they change.
@@ -412,8 +414,8 @@ trajectory can't have a point in a box the original had none in.
   lower − dev > ε a miss, without the test (`certificate_test.cpp`). kNN checks in the curves do
   the same with the ranked neighbours' distances.
 - `original_within(j, candidate, r)`: every remaining test of an original against a candidate
-  (join, curve kNN checks, `propose_bounded`, `watch`). Each original has a coarse RDP copy with
-  deviation μ ≤ 5 m (`kCoarseM`), used only if it at least halves the points. The coarse copy
+  (similarity, curve kNN checks, `propose_bounded`, `watch`). Each original has a coarse RDP copy
+  with deviation μ ≤ 5 m (`kCoarseM`), used only if it at least halves the points. The coarse copy
   within r − μ proves a hit, not within r + μ a miss; only the band between needs the full test.
 - All of these are exact: they decide the same outcomes as the full test (continuous Fréchet
   only), and `CoarseScreenAgreesWithTheFullTest` checks it.
@@ -426,20 +428,20 @@ trajectory can't have a point in a box the original had none in.
   192 s at 1 %, with identical kept sets on seeds 42 and 7 (research notes,
   `Teacher speedups 2026-11-22`).
 
-### `join_metric(state)` — private
+### `similarity_metric(state)` — private
 
 - **Input:** a whole simplified database.
 - **Computation:** for every pair, in parallel, original i against compressed j and original j
   against compressed i; each outcome counts for its query. Then `f1_of(hits, found, truth)` per
   trajectory and term, averaged over trajectories with any truth or any match, like the evaluator.
-- **Output:** the normalised join metric.
+- **Output:** the normalised similarity metric.
 
 ### `metrics(kept)` — public
 
 - **Input:** a whole simplified database.
 - **Computation:** prepares the trajectories once, sums `raw_separable` over their views (in
-  parallel), reuses those views in `RangeState::metric` and `join_metric`, and ranks kNN on the
-  materialised database with `knn_recall`.
+  parallel), reuses those views in `RangeState::metric` and `similarity_metric`, and ranks kNN on
+  the materialised database with `knn_recall`.
 - **Output:** the six raw metric values. Used for the floors, `teacher_eval`'s `terms.csv`, and
   in tests.
 
@@ -458,22 +460,22 @@ F1's marginal reward for recovering i with everyone else fixed, reused across ca
 budgets. Greedy candidates use the original-partner marginals; selection and value curves use
 their specified partner state. The loop updates range F1 against the actual current state.
 
-### `JoinState` — public class
+### `SimilarityState` — public class
 
 #### Why
 
-Best response tries thousands of single-trajectory switches. Recomputing `join_metric` for every
-try would rescore about 90,000 pairs each time. `JoinState` keeps every pair's outcome and every
-trajectory's counts, so a switch of trajectory i only rescores i's own pairs (usually a handful).
-The result is exact, not approximate: the tests check it against a full recompute.
+Best response tries thousands of single-trajectory switches. Recomputing `similarity_metric` for
+every try would rescore about 90,000 pairs each time. `SimilarityState` keeps every pair's outcome
+and every trajectory's counts, so a switch of trajectory i only rescores i's own pairs (usually a
+handful). The result is exact, not approximate: the tests check it against a full recompute.
 
-#### `JoinState(objective, state)` — constructor
+#### `SimilarityState(objective, state)` — constructor
 
 - **Input:** the objective and a starting simplified database.
 - **Computation:** each trajectory's outcomes as the compressed side (`outcomes`, in parallel).
   Each outcome is stored per pair and direction in `m_matched` and counted for the query, then F1
-  is summed over counted slots into `m_sum` and `m_counted`, per join term.
-- **Output:** a state whose `metric()` equals `join_metric(state)`.
+  is summed over counted slots into `m_sum` and `m_counted`, per similarity term.
+- **Output:** a state whose `metric()` equals `similarity_metric(state)`.
 
 #### `outcomes(i, candidate)` and `propose(i, outcomes)`
 
@@ -481,7 +483,8 @@ The result is exact, not approximate: the tests check it against a full recomput
   computes them once per candidate.
 - `propose`: for every link whose outcome flips, the change in hits and found at the query, then
   each affected slot's F1 swapped in the sum. Returns a `Proposal` with
-  `gain = m_scale[Join] · (new join metric − current join metric)`, valid until the next `apply`.
+  `gain = m_scale[Similarity] · (new similarity metric − current similarity metric)`, valid until
+  the next `apply`.
 
 #### `apply(proposal)`
 
@@ -490,7 +493,7 @@ tests.
 
 #### `metric()`, `counted(t, found)`, `f1(t, hits, found)`
 
-Helpers: the current join metric; whether slot t counts (it has truth or matches); and t's F1.
+Helpers: the current similarity metric; whether slot t counts (it has truth or matches); and t's F1.
 
 ---
 
@@ -526,7 +529,7 @@ simplified.
 |---|---|
 | `CandidateIndex`, `kCandidates` | Named indices and labels for the five candidate recipes. The index is the "method". |
 | `kArms` | the four arm names, listed in `teacher.hpp` |
-| `TeacherConfig` | `enabled`, `cache_dir`, `arms`, `range_query_count` (default 128000), `extra_join_eps_m` (default: `join.score_eps_m`), `term_weights` (kNN, range, where, join, shape, margin; 4 to 6 values, missing ones 0; default 1, 1, 1, 1, 0, 0) |
+| `TeacherConfig` | `enabled`, `cache_dir`, `arms`, `range_query_count` (default 128000), `extra_similarity_eps_m` (default: `similarity.score_eps_m`), `term_weights` (kNN, range, where, similarity, shape, margin; 4 to 6 values, missing ones 0; default 1, 1, 1, 1, 0, 0) |
 | `Arm` | one result: `name`, `simplification` (for the pipeline), `objective` (its J_T) |
 | `Candidates` | `candidates[c][i]` = trajectory i simplified with method c |
 | `Methods` | one method index per trajectory, i.e. a selection |
@@ -640,10 +643,10 @@ trackers; `run` updates them in place, so it runs once.
 ## Tests
 
 `engine/tests/teacher/teacher_test.cpp` uses small synthetic databases (cache round-trips, exact
-range/join/kNN tracker agreement with full recomputation, screening certificates, `DeviationProfile`
-and join/kNN margin terms, greedy and joint-greedy invariants, single-recipe budgets for all five
-recipes, and arm budget/monotonicity checks: `BUDGET_LOOP` ≥ `BUDGET_CHOICE` and
-`BUDGET_LOOP_REFINE` ≥ `BUDGET_LOOP`).
+range/similarity/kNN tracker agreement with full recomputation, screening certificates,
+`DeviationProfile` and similarity/kNN margin terms, greedy and joint-greedy invariants,
+single-recipe budgets for all five recipes, and arm budget/monotonicity checks:
+`BUDGET_LOOP` ≥ `BUDGET_CHOICE` and `BUDGET_LOOP_REFINE` ≥ `BUDGET_LOOP`).
 
 `engine/tests/teacher/curves_test.cpp` tests concave-envelope allocation invariants and exact budget
 preservation.

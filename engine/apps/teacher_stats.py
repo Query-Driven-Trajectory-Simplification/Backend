@@ -2,7 +2,7 @@
 
 Per share: means and SDs over seeds, paired J4 differences with t intervals, the gate against
 the best cheap baseline, the loop and refine gains, each step's gain in J_T (training) against J4
-(test), and the held-out join at join.eps_m and at every threshold in thresholds.csv
+(test), and the held-out similarity at similarity.eps_m and at every threshold in thresholds.csv
 (teacher_eval --eval-eps), with the thresholds the teacher trained on marked.
 """
 import csv
@@ -13,7 +13,7 @@ from pathlib import Path
 from collections import defaultdict
 
 T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228}
-METRICS = ["J4", "norm_knn", "norm_range", "norm_where", "norm_join"]
+METRICS = ["J4", "norm_knn", "norm_range", "norm_where", "norm_similarity"]
 # Each step of the teacher, from the arm before it to the arm after it
 STEPS = [("budget search", "RDP_a0", "BUDGET_RDP"),
          ("recipe choice at searched budgets", "BUDGET_RDP", "BUDGET_CHOICE"),
@@ -21,7 +21,7 @@ STEPS = [("budget search", "RDP_a0", "BUDGET_RDP"),
          ("refine", "BUDGET_LOOP", "BUDGET_LOOP_REFINE")]
 CHEAP = ["RDP_a0", "RDP_a025", "RDP_GLOBAL", "BU_PED_GLOBAL", "SED_a0", "UNI_a0", "BU_PED_a0", "BU_DAD_a0",
          "RDP_a1", "SED_a1", "BU_PED_a1", "BU_DAD_a1"]
-EXTRA = ["J_T", "J_T4", "norm_join_main"]
+EXTRA = ["J_T", "J_T4", "norm_similarity_main"]
 
 
 def num(v):
@@ -69,13 +69,13 @@ def main():
             v = num(r.get(m, ""))
             if v is not None:
                 scores[r["share"]][r["arm"]][m][int(r["seed"])] = v
-    # thresholds[share][arm][eps_m][seed] = normalised held-out join F1, from thresholds.csv
+    # thresholds[share][arm][eps_m][seed] = normalised held-out similarity F1, from thresholds.csv
     thresholds = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     trained = set()
     if (run / "thresholds.csv").exists():
         with open(run / "thresholds.csv", newline="") as f:
             for r in csv.DictReader(f):
-                v = num(r.get("norm_join", ""))
+                v = num(r.get("norm_similarity", ""))
                 if v is None:
                     continue
                 eps = float(r["eps_m"])
@@ -125,17 +125,17 @@ def main():
                 row.append("–" if kept is None else f"{kept:.0%}")
                 out.append("| " + " | ".join(row) + " |")
             out.append("")
-        has_main = any(arms[arm]["norm_join_main"] for arm in arms)
+        has_main = any(arms[arm]["norm_similarity_main"] for arm in arms)
         eps_list = sorted({eps for arm in thresholds[share] for eps in thresholds[share][arm]})
         if has_main or eps_list:
-            out.append("Normalised held-out join F1 at join.eps_m and at the --eval-eps thresholds. "
-                       "* = a threshold the teacher trained on:\n")
-            header = (["join.eps_m"] if has_main else []) + [
+            out.append("Normalised held-out similarity F1 at similarity.eps_m and at the --eval-eps "
+                       "thresholds. * = a threshold the teacher trained on:\n")
+            header = (["similarity.eps_m"] if has_main else []) + [
                 f"{eps:g} m{' *' if eps in trained else ''}" for eps in eps_list]
             out.append("| Arm | " + " | ".join(header) + " |")
             out.append("|---|" + "---:|" * len(header))
             for arm in sorted(arms):
-                cells = [mean_sd(list(arms[arm]["norm_join_main"].values()))] if has_main else []
+                cells = [mean_sd(list(arms[arm]["norm_similarity_main"].values()))] if has_main else []
                 cells += [mean_sd(list(thresholds[share][arm].get(eps, {}).values()))
                           for eps in eps_list]
                 out.append(f"| {arm} | " + " | ".join(cells) + " |")

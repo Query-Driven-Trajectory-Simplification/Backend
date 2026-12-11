@@ -136,8 +136,8 @@ void write_trajectory_parquet(const core::TrajectoryDb &database,
         path);
 }
 
-void write_join_parquet(std::span<const evaluator::JoinPair> pairs,
-                        const std::filesystem::path &path) {
+void write_similarity_parquet(std::span<const evaluator::SimilarityPair> pairs,
+                              const std::filesystem::path &path) {
     arrow::Int32Builder first_ids, second_ids;
     for (const auto &pair : pairs) {
         check_arrow(first_ids.Append(pair.first));
@@ -154,7 +154,7 @@ void write_join_parquet(std::span<const evaluator::JoinPair> pairs,
 
 void export_workloads(const std::filesystem::path &dir, const core::TrajectoryDb &database,
                       std::span<const query::RangeQuery> range, const query::KnnWorkload &knn,
-                      const query::JoinWorkload &join) {
+                      const query::SimilarityWorkload &similarity) {
     std::vector<std::vector<std::int32_t>> range_answers;
     range_answers.reserve(range.size());
     for (const auto &[box, reference] : range)
@@ -169,20 +169,21 @@ void export_workloads(const std::filesystem::path &dir, const core::TrajectoryDb
                            trajectory_ids(database, entry.reference)});
     write_knn_parquet(answers, dir / "knn_original.parquet");
 
-    std::vector<evaluator::JoinPair> pairs;
-    for (const auto &entry : join.entries) {
-        const auto first = join.queries.trajectory(entry.query_index).trajectory_id;
+    std::vector<evaluator::SimilarityPair> pairs;
+    for (const auto &entry : similarity.entries) {
+        const auto first = similarity.queries.trajectory(entry.query_index).trajectory_id;
         for (const auto j : entry.reference)
             pairs.push_back({first, database.trajectory(j).trajectory_id});
     }
-    write_join_parquet(pairs, dir / "join_original.parquet");
+    write_similarity_parquet(pairs, dir / "similarity_original.parquet");
 }
 
 void export_results(const std::filesystem::path &dir, std::string_view name,
                     const evaluator::EvaluationResult &evaluation) {
     write_range_parquet(evaluation.range, dir / ("range_" + std::string(name) + ".parquet"));
     write_knn_parquet(evaluation.knn, dir / ("knn_" + std::string(name) + ".parquet"));
-    write_join_parquet(evaluation.join, dir / ("join_" + std::string(name) + ".parquet"));
+    write_similarity_parquet(evaluation.similarity,
+                             dir / ("similarity_" + std::string(name) + ".parquet"));
 }
 
 void export_trajectories(const std::filesystem::path &dir, std::string_view name,

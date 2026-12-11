@@ -24,12 +24,13 @@ double mean_ignoring_nan(std::span<const double> values) {
     return count == 0 ? std::numeric_limits<double>::quiet_NaN() : sum / static_cast<double>(count);
 }
 
-// The main normalized join F1 averaged with each grid entry, normalized against its own floor,
-// skipping NaNs.
-double join_grid_mean(double main, const std::vector<JoinScores> &scores,
-                      const std::vector<JoinScores> &floors) {
+// The main normalized similarity F1 averaged with each grid entry, normalized against its own
+// floor, skipping NaNs.
+double similarity_grid_mean(double main, const std::vector<SimilarityScores> &scores,
+                            const std::vector<SimilarityScores> &floors) {
     if (scores.size() != floors.size())
-        throw std::invalid_argument("normalize_scores: scores and floor hold different join grids");
+        throw std::invalid_argument(
+            "normalize_scores: scores and floor hold different similarity grids");
     std::vector<double> values{main};
     for (std::size_t k = 0; k < scores.size(); ++k)
         values.push_back(normalize(scores[k].f1, floors[k].f1));
@@ -49,15 +50,16 @@ NormalizedScores normalize_scores(const ScoreTable &scores, const ScoreTable &fl
     result.knn_recall_at_k = normalize(scores.knn.recall_at_k, floor.knn.recall_at_k);
     result.range_recall = normalize(scores.range_recall, floor.range_recall);
     result.where_within_radius = normalize(scores.where.within_radius, floor.where.within_radius);
-    result.join_f1 = normalize(scores.join.f1, floor.join.f1);
+    result.similarity_f1 = normalize(scores.similarity.f1, floor.similarity.f1);
 
     result.knn = result.knn_recall_at_k;
     result.range = normalize(scores.range_f1, floor.range_f1);
     result.where = normalize(scores.where.average_hit, floor.where.average_hit);
-    result.join = join_grid_mean(result.join_f1, scores.join_grid, floor.join_grid);
+    result.similarity =
+        similarity_grid_mean(result.similarity_f1, scores.similarity_grid, floor.similarity_grid);
 
     result.combined =
-        mean_ignoring_nan(std::array{result.knn, result.range, result.where, result.join});
+        mean_ignoring_nan(std::array{result.knn, result.range, result.where, result.similarity});
     return result;
 }
 

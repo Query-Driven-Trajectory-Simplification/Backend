@@ -10,10 +10,10 @@
 
 #include "backend/engine/core/projection.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/evaluator/join.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
-#include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
+#include "backend/engine/query/similarity.hpp"
 
 namespace {
 
@@ -170,12 +170,13 @@ TEST(ContinuousFrechet, KnnMatchesBruteForceOnDenseTrajectories) {
     }
 }
 
-TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
+TEST(ContinuousFrechet, SimilarityMatchesBruteForceAndScoresOriginalPerfectly) {
     std::mt19937_64 rng(21);
     const auto db = make_db(random_lines(rng, 60, 8));
     const auto pool = make_db(random_lines(rng, 20, 8));
     const double eps = 150.0;
-    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0, .eps_m = eps});
+    const auto workload =
+        query::generate_similarity_queries(db, pool, {.query_count = 0, .eps_m = eps});
     std::size_t expected = 0, got = 0;
     for (std::size_t i = 0; i < pool.size(); ++i) {
         got += workload.entries[i].reference.size();
@@ -183,7 +184,7 @@ TEST(ContinuousFrechet, JoinMatchesBruteForceAndScoresOriginalPerfectly) {
             expected += query::continuous_frechet_within(pool.trajectory(i), db.trajectory(j), eps);
     }
     EXPECT_EQ(got, expected);
-    const auto scores = evaluator::evaluate_join(db, workload);
+    const auto scores = evaluator::evaluate_similarity(db, workload);
     if (expected > 0)
         EXPECT_DOUBLE_EQ(scores.f1, 1.0);
 }

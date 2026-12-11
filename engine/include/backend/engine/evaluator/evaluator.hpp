@@ -1,12 +1,12 @@
 #pragma once
 
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/evaluator/join.hpp"
 #include "backend/engine/evaluator/knn.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/evaluator/where.hpp"
-#include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
+#include "backend/engine/query/similarity.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -20,9 +20,10 @@ struct Workloads {
     const query::KnnWorkload *knn = nullptr; // a pointer, as it also carries k and the query db
     std::span<const query::WhereQuery> where = {};
     std::span<const query::RangeQuery> range = {};
-    const query::JoinWorkload *join = nullptr; // a pointer, as it also carries eps and the queries
-    // Extra thresholds, averaged into the reported join score
-    std::span<const query::JoinWorkload> join_grid = {};
+    const query::SimilarityWorkload *similarity =
+        nullptr; // a pointer, as it also carries eps and the queries
+    // Extra thresholds, averaged into the reported similarity score
+    std::span<const query::SimilarityWorkload> similarity_grid = {};
 };
 
 // Scores are in [0, 1], or NaN if a metric could not be computed.
@@ -30,16 +31,16 @@ struct ScoreTable {
     KnnScores knn;
     double range_recall = std::numeric_limits<double>::quiet_NaN();
     WhereScores where;
-    JoinScores join;
+    SimilarityScores similarity;
     double range_f1 = std::numeric_limits<double>::quiet_NaN();
-    std::vector<JoinScores> join_grid; // in Workloads::join_grid order
+    std::vector<SimilarityScores> similarity_grid; // in Workloads::similarity_grid order
 };
 
 struct EvaluationResult {
     ScoreTable scores;
     std::vector<KnnAnswer> knn;
     std::vector<std::vector<std::int32_t>> range;
-    std::vector<JoinPair> join;
+    std::vector<SimilarityPair> similarity;
 };
 
 class Evaluator {
@@ -54,7 +55,7 @@ class Evaluator {
     double get_range_recall() const;
     double get_range_f1() const;
     WhereScores get_where_scores() const;
-    JoinScores get_join_scores() const;
+    SimilarityScores get_similarity_scores() const;
 
   private:
     const core::TrajectoryDb &m_simplified;

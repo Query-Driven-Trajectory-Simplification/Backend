@@ -12,11 +12,11 @@
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/evaluator/combined.hpp"
 #include "backend/engine/evaluator/evaluator.hpp"
-#include "backend/engine/evaluator/join.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/pipeline/config.hpp"
 #include "backend/engine/pipeline/test_workloads.hpp"
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/query/similarity.hpp"
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/sed.hpp"
 #include "backend/engine/split/split.hpp"
@@ -346,8 +346,8 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
 
 // Stage 2 labels. At each trajectory's teacher budget, every preset's selector output is scored
 // by the teacher's per-trajectory value: Objective::independent_value against the teacher's kept
-// sets as partners, so range and join are priced where the student operates. Written as doubles,
-// [N x presets]
+// sets as partners, so range and similarity are priced where the student operates. Written as
+// doubles, [N x presets]
 void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &config,
                        const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     const auto presets = preset_grid();
@@ -376,7 +376,7 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
         const teacher::PreparedTrajectories partners(db, teacher_kept);
         const auto partner_views = partners.views();
         const teacher::RangeState range(objective, partner_views);
-        const teacher::JoinState join(objective, partner_views);
+        const teacher::SimilarityState similarity(objective, partner_views);
 
         std::vector<double> scores(db.size() * num_presets, 0.0);
         core::parallel_for(db.size(), [&](std::size_t i) {
@@ -389,7 +389,7 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
                 const teacher::PreparedTrajectory prepared(traj, kept);
                 return objective.independent_value(i, prepared.view(), partner_views,
                                                    -std::numeric_limits<double>::infinity(),
-                                                   range_weights, &join);
+                                                   range_weights, &similarity);
             };
             const bool need_prepare = budget < input_ctx.pools[i].size() && budget < traj.size();
             const student::PoolScoringInputs prepared =
@@ -445,12 +445,13 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                              core::seconds_since(t_workloads));
 
     // Thresholds between the trained ones, which nothing trains on
-    std::vector<query::JoinWorkload> unseen_joins;
+    std::vector<query::SimilarityWorkload> unseen_similarities;
     std::vector<double> unseen_floors;
     for (double eps : {75.0, 125.0, 175.0}) {
-        unseen_joins.push_back(query::generate_join_queries(
-            db, pool, {.query_count = config.join.query_count, .eps_m = eps}, seed));
-        unseen_floors.push_back(evaluator::evaluate_join(floor_db, unseen_joins.back()).f1);
+        unseen_similarities.push_back(query::generate_similarity_queries(
+            db, pool, {.query_count = config.similarity.query_count, .eps_m = eps}, seed));
+        unseen_floors.push_back(
+            evaluator::evaluate_similarity(floor_db, unseen_similarities.back()).f1);
     }
 
     std::optional<std::ofstream> csv_out, pool_out;
@@ -465,7 +466,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             return out;
         };
         csv_out.emplace(
-            open(*args.csv_path, "split,seed,method,share_pct,j4,knn,range,where,join,ujoin,ms\n"));
+            open(*args.csv_path,
+                 "split,seed,method,share_pct,j4,knn,range,where,similarity,usimilarity,ms\n"));
         auto pool_path = *args.csv_path;
         pool_path.replace_filename(args.csv_path->stem().string() + "_pool.csv");
         pool_out.emplace(open(pool_path, "split,seed,share_pct,pool_frac,teacher_in_pool\n"));
@@ -480,23 +482,25 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         const auto norm = evaluator::normalize_scores(raw_scores, floor_scores);
 
         double unseen_sum = 0.0;
-        for (std::size_t idx = 0; idx < unseen_joins.size(); ++idx) {
-            const double f1 = evaluator::evaluate_join(simplified_db, unseen_joins[idx]).f1;
+        for (std::size_t idx = 0; idx < unseen_similarities.size(); ++idx) {
+            const double f1 =
+                evaluator::evaluate_similarity(simplified_db, unseen_similarities[idx]).f1;
             unseen_sum += evaluator::normalize(f1, unseen_floors[idx]);
         }
-        const double unseen_join = unseen_sum / static_cast<double>(unseen_joins.size());
+        const double unseen_similarity =
+            unseen_sum / static_cast<double>(unseen_similarities.size());
 
         std::cout << std::format(
             "RESULT | {:<20} | {:5.2f}% | J4 {:6.4f} | kNN {:6.4f} | Rng {:6.4f} | Where {:6.4f} | "
-            "Join {:6.4f} | uJoin {:6.4f} | {:7.1f}ms\n",
-            label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where, norm.join,
-            unseen_join, ms);
+            "Sim {:6.4f} | uSim {:6.4f} | {:7.1f}ms\n",
+            label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where, norm.similarity,
+            unseen_similarity, ms);
         std::cout.flush();
         if (csv_out) {
             *csv_out << std::format(
                 "{},{},{},{:.2f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.1f}\n",
                 split_data.label, seed, label, share * 100.0, norm.combined, norm.knn, norm.range,
-                norm.where, norm.join, unseen_join, ms);
+                norm.where, norm.similarity, unseen_similarity, ms);
             csv_out->flush();
         }
     };

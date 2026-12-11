@@ -187,18 +187,18 @@ struct Pick {
 Pick pick(const Objective &objective, std::size_t i,
           std::span<const std::pair<std::size_t, core::TrajectoryView>> options,
           std::span<const core::TrajectoryView> partners, std::span<const double> range_weights,
-          const JoinState &join) {
-    const double rdp =
-        objective.independent_value(i, options[0].second, partners,
-                                    -std::numeric_limits<double>::infinity(), range_weights, &join);
+          const SimilarityState &similarity) {
+    const double rdp = objective.independent_value(i, options[0].second, partners,
+                                                   -std::numeric_limits<double>::infinity(),
+                                                   range_weights, &similarity);
     Pick best{options[0].first, rdp, rdp};
     std::vector<Objective::IndependentScore> scores;
     scores.reserve(options.size() - 1);
     std::vector<std::pair<double, std::size_t>> order; // bound, position in options
     order.reserve(options.size() - 1);
     for (std::size_t k = 1; k < options.size(); ++k) {
-        scores.push_back(
-            objective.prepare_independent(i, options[k].second, partners, range_weights, &join));
+        scores.push_back(objective.prepare_independent(i, options[k].second, partners,
+                                                       range_weights, &similarity));
         order.push_back({scores.back().bound, k});
     }
     std::ranges::sort(order, std::greater{});
@@ -227,7 +227,7 @@ Curves build_curves(const core::TrajectoryDb &db, const Objective &objective,
     const PreparedTrajectories prepared(db, partners);
     const auto partner_views = prepared.views();
     const RangeState range(objective, partner_views);
-    const JoinState join(objective, partner_views);
+    const SimilarityState similarity(objective, partner_views);
     core::parallel_for(db.size(), [&](std::size_t i) {
         const auto range_weights = range.weights(i);
         auto &maker = maker_for(makers, objective, i, caps[i]);
@@ -256,7 +256,8 @@ Curves build_curves(const core::TrajectoryDb &db, const Objective &objective,
                     owned[slot].assign(db.trajectory(i), kept[c]);
                 options.push_back({c, owned[slot].view()});
             }
-            const auto chosen = pick(objective, i, options, partner_views, range_weights, join);
+            const auto chosen =
+                pick(objective, i, options, partner_views, range_weights, similarity);
             rdp.value.push_back(chosen.rdp);
             rdp.method.push_back(kRdp);
             best.value.push_back(chosen.value);
@@ -330,9 +331,9 @@ class Search {
             if (active(i))
                 m_order.push_back(i);
         std::cout << std::format("teacher:   loop setup: prepare {:.1f} s\n", prepare_s);
-        m_join.emplace(objective, state);
+        m_similarity.emplace(objective, state);
         m_range.emplace(objective, state);
-        // Every candidate's deviation, separable value, box coverage and join outcomes; none
+        // Every candidate's deviation, separable value, box coverage and similarity outcomes; none
         // depend on the others. kNN is scored on the fly with propose_bounded and distances are
         // computed only for trajectories that switch
         m_deviation.resize(db.size());
@@ -353,7 +354,7 @@ class Search {
                 m_deviation[i][c] = prof.max_m;
                 m_separable[i][c] = objective.separable(i, m_views[c][i], prof);
                 m_coverage[i][c] = m_range->coverage(i, m_views[c][i]);
-                m_outcomes[i][c] = m_join->outcomes(i, m_views[c][i]);
+                m_outcomes[i][c] = m_similarity->outcomes(i, m_views[c][i]);
             }
         });
         std::cout << std::format("teacher:   loop setup: kNN lists {:.1f} s, candidates {:.1f} s\n",
@@ -364,15 +365,15 @@ class Search {
 
     struct Trackers {
         KnnState &knn;
-        JoinState &join;
+        SimilarityState &similarity;
         RangeState &range;
     };
-    Trackers trackers() { return {*m_knn, *m_join, *m_range}; }
+    Trackers trackers() { return {*m_knn, *m_similarity, *m_range}; }
 
     // Once: the trackers are updated in place
     Methods run(std::uint64_t seed) {
         auto method = m_start;
-        auto &join = *m_join;
+        auto &similarity = *m_similarity;
         auto &range = *m_range;
         auto &knn = *m_knn;
         std::mt19937_64 rng(seed + kOrderSeedOffset);
@@ -385,7 +386,7 @@ class Search {
                 const double here = m_separable[i][method[i]];
                 const double cur_dev = m_deviation[i][method[i]];
                 std::size_t best = method[i];
-                JoinState::Proposal best_proposal;
+                SimilarityState::Proposal best_proposal;
                 RangeState::Proposal best_range;
                 double best_gain = kMinImprovement; // strict gains only, so ties cannot cycle
                 for (std::size_t c = 0; c < kCandidates.size(); ++c) {
@@ -394,7 +395,7 @@ class Search {
                     const bool current = m_representative[i][c] == m_representative[i][method[i]];
                     if (duplicate || current)
                         continue;
-                    auto proposal = join.propose(i, m_outcomes[i][c]);
+                    auto proposal = similarity.propose(i, m_outcomes[i][c]);
                     auto range_proposal = range.propose(i, m_coverage[i][c]);
                     const double base =
                         m_separable[i][c] - here + proposal.gain + range_proposal.gain;
@@ -412,14 +413,14 @@ class Search {
                     continue;
                 method[i] = best;
                 ++switches;
-                join.apply(best_proposal);
+                similarity.apply(best_proposal);
                 range.apply(best_range);
                 knn.apply(i, knn.distances(i, m_views[best][i], true));
             }
-            std::cout << std::format("teacher:   pass {}: {} switches, join F1 {:.4f}, knn {:.4f}, "
-                                     "{:.1f} s\n",
-                                     pass, switches, join.metric(), knn.metric(),
-                                     core::seconds_since(start));
+            std::cout << std::format(
+                "teacher:   pass {}: {} switches, similarity F1 {:.4f}, knn {:.4f}, "
+                "{:.1f} s\n",
+                pass, switches, similarity.metric(), knn.metric(), core::seconds_since(start));
             if (switches == 0)
                 break;
         }
@@ -435,7 +436,7 @@ class Search {
     std::vector<std::array<std::size_t, kCandidates.size()>> m_representative;
     std::vector<std::array<std::vector<char>, kCandidates.size()>> m_coverage, m_outcomes;
     std::optional<KnnState> m_knn;
-    std::optional<JoinState> m_join;
+    std::optional<SimilarityState> m_similarity;
     std::optional<RangeState> m_range;
 };
 
@@ -479,7 +480,7 @@ class Refiner {
             const std::vector<std::size_t> &caps, Makers &makers, KeptPointsPerTrajectory kept,
             double start_value, Search::Trackers *reused)
         : m_db(db), m_objective(objective), m_caps(caps), m_makers(makers), m_kept(std::move(kept)),
-          m_state(db.size()), m_join(init_join(reused)), m_range(init_range(reused)),
+          m_state(db.size()), m_similarity(init_similarity(reused)), m_range(init_range(reused)),
           m_knn(init_knn(reused)), m_separable(db.size()), m_state_error(db.size()),
           m_value(start_value) {
         core::parallel_for(m_db.size(), [&](std::size_t i) {
@@ -506,9 +507,9 @@ class Refiner {
         const double exact = m_objective.total(terms);
         std::cout << std::format(
             "teacher: refine J_T tracked {:.6f}, exact {:.6f}; tracked/exact kNN {:.6f}/{:.6f}, "
-            "range {:.6f}/{:.6f}, join {:.6f}/{:.6f}\n",
+            "range {:.6f}/{:.6f}, similarity {:.6f}/{:.6f}\n",
             m_value, exact, m_knn.metric(), terms[Objective::Knn], m_range.metric(),
-            terms[Objective::Range], m_join.metric(), terms[Objective::Join]);
+            terms[Objective::Range], m_similarity.metric(), terms[Objective::Similarity]);
         if (exact < start_value)
             return {start_kept, start_value, {}};
         return {std::move(m_kept), exact, terms};
@@ -524,21 +525,21 @@ class Refiner {
         PreparedTrajectory prepared;
         double deviation_m = 0.0;
         double separable = 0.0;
-        std::vector<char> join_outcomes;
+        std::vector<char> similarity_outcomes;
         std::vector<char> range_coverage;
         std::vector<double> knn_distances;
     };
 
     // Builds m_owned/m_state before the optional tracker members are initialized
-    JoinState &init_join(Search::Trackers *reused) {
+    SimilarityState &init_similarity(Search::Trackers *reused) {
         m_owned.reserve(m_db.size());
         for (std::size_t i = 0; i < m_db.size(); ++i) {
             m_owned.emplace_back(m_db.trajectory(i), m_kept[i]);
             m_state[i] = m_owned[i].view();
         }
         if (reused)
-            return reused->join;
-        return m_owned_join.emplace(m_objective, m_state);
+            return reused->similarity;
+        return m_owned_similarity.emplace(m_objective, m_state);
     }
 
     RangeState &init_range(Search::Trackers *reused) {
@@ -560,7 +561,8 @@ class Refiner {
             const auto profile = m_objective.deviation_profile(i, view);
             double deviation_m = profile.max_m;
             const double non_knn_gain = m_objective.separable(i, view, profile) - m_separable[i] +
-                                        m_join.gain(i, view, deviation_m) + m_range.gain(i, view);
+                                        m_similarity.gain(i, view, deviation_m) +
+                                        m_range.gain(i, view);
             const double knn_gain_to_beat = std::isfinite(best.gain)
                                                 ? best.gain - non_knn_gain
                                                 : -std::numeric_limits<double>::infinity();
@@ -580,7 +582,7 @@ class Refiner {
         const auto profile = m_objective.deviation_profile(i, view);
         move.deviation_m = profile.max_m;
         move.separable = m_objective.separable(i, view, profile);
-        move.join_outcomes = m_join.outcomes(i, view);
+        move.similarity_outcomes = m_similarity.outcomes(i, view);
         move.range_coverage = m_range.coverage(i, view);
         move.knn_distances = m_knn.distances(i, view, false);
         return move;
@@ -603,11 +605,11 @@ class Refiner {
         return correction;
     }
 
-    void commit_move(std::size_t i, const JoinState::Proposal &join_prop,
+    void commit_move(std::size_t i, const SimilarityState::Proposal &similarity_prop,
                      const RangeState::Proposal &range_prop, std::span<const double> knn_distances,
                      PreparedTrajectory prepared, std::vector<std::size_t> new_kept,
                      double new_separable, double new_deviation_m) {
-        m_join.apply(join_prop);
+        m_similarity.apply(similarity_prop);
         m_range.apply(range_prop);
         m_knn.apply(i, knn_distances);
         m_owned[i] = std::move(prepared);
@@ -656,9 +658,9 @@ class Refiner {
             start = std::chrono::steady_clock::now();
 
             std::ranges::sort(active, higher_gain_first);
-            // Every active candidate's deviation, separable score, join outcomes, range coverage,
-            // and watched kNN distances depend only on that trajectory and fixed originals, so
-            // compute all of them in parallel before the sequential exact commit loop
+            // Every active candidate's deviation, separable score, similarity outcomes, range
+            // coverage, and watched kNN distances depend only on that trajectory and fixed
+            // originals, so compute all of them in parallel before the sequential exact commit loop
             const std::size_t m = active.size();
             std::vector<PreparedMove> moves(m);
             core::parallel_for(m, [&](std::size_t idx) {
@@ -671,12 +673,13 @@ class Refiner {
             for (std::size_t idx = 0; idx < m; ++idx) {
                 const auto i = active[idx].second;
                 auto &move = moves[idx];
-                const auto join_prop = m_join.propose(i, std::move(move.join_outcomes));
+                const auto similarity_prop =
+                    m_similarity.propose(i, std::move(move.similarity_outcomes));
                 const auto range_prop = m_range.propose(i, std::move(move.range_coverage));
-                const double gain = move.separable - m_separable[i] + join_prop.gain +
+                const double gain = move.separable - m_separable[i] + similarity_prop.gain +
                                     range_prop.gain + m_knn.propose(i, move.knn_distances);
                 if (gain > kMinImprovement) {
-                    commit_move(i, join_prop, range_prop, move.knn_distances,
+                    commit_move(i, similarity_prop, range_prop, move.knn_distances,
                                 std::move(move.prepared), std::move(offers[i].kept), move.separable,
                                 move.deviation_m);
                     m_value += gain;
@@ -771,38 +774,41 @@ class Refiner {
                 const auto [seller, buyer] = pairs[pair_idx];
                 auto old_owned = std::move(m_owned[seller]);
                 auto old_kept = std::move(m_kept[seller]);
-                auto old_join = m_join.stored(seller);
+                auto old_similarity = m_similarity.stored(seller);
                 auto old_range = m_range.stored(seller);
                 auto old_knn = m_knn.stored(seller);
                 const double old_separable = m_separable[seller];
                 const double old_deviation_m = m_state_error[seller];
 
                 auto &s_move = seller_moves[pair_idx];
-                const auto s_join = m_join.propose(seller, std::move(s_move.join_outcomes));
+                const auto s_similarity =
+                    m_similarity.propose(seller, std::move(s_move.similarity_outcomes));
                 const auto s_range = m_range.propose(seller, std::move(s_move.range_coverage));
-                const double seller_gain = s_move.separable - old_separable + s_join.gain +
+                const double seller_gain = s_move.separable - old_separable + s_similarity.gain +
                                            s_range.gain +
                                            m_knn.propose(seller, s_move.knn_distances);
-                commit_move(seller, s_join, s_range, s_move.knn_distances,
+                commit_move(seller, s_similarity, s_range, s_move.knn_distances,
                             std::move(s_move.prepared), std::move(sell[seller].kept),
                             s_move.separable, s_move.deviation_m);
 
                 auto &b_move = buyer_moves[pair_idx];
-                const auto b_join = m_join.propose(buyer, std::move(b_move.join_outcomes));
+                const auto b_similarity =
+                    m_similarity.propose(buyer, std::move(b_move.similarity_outcomes));
                 const auto b_range = m_range.propose(buyer, std::move(b_move.range_coverage));
-                const double buyer_gain = b_move.separable - m_separable[buyer] + b_join.gain +
-                                          b_range.gain + m_knn.propose(buyer, b_move.knn_distances);
+                const double buyer_gain = b_move.separable - m_separable[buyer] +
+                                          b_similarity.gain + b_range.gain +
+                                          m_knn.propose(buyer, b_move.knn_distances);
                 if (seller_gain + buyer_gain > kMinImprovement) {
-                    commit_move(buyer, b_join, b_range, b_move.knn_distances,
+                    commit_move(buyer, b_similarity, b_range, b_move.knn_distances,
                                 std::move(b_move.prepared), std::move(buy[buyer].kept),
                                 b_move.separable, b_move.deviation_m);
                     m_value += seller_gain + buyer_gain;
                     ++accepted;
                 } else {
-                    commit_move(seller, JoinState::Proposal{seller, 0.0, std::move(old_join)},
-                                RangeState::Proposal{seller, 0.0, std::move(old_range)}, old_knn,
-                                std::move(old_owned), std::move(old_kept), old_separable,
-                                old_deviation_m);
+                    commit_move(
+                        seller, SimilarityState::Proposal{seller, 0.0, std::move(old_similarity)},
+                        RangeState::Proposal{seller, 0.0, std::move(old_range)}, old_knn,
+                        std::move(old_owned), std::move(old_kept), old_separable, old_deviation_m);
                 }
             }
             total_accepted += accepted;
@@ -824,10 +830,10 @@ class Refiner {
     KeptPointsPerTrajectory m_kept;
     std::vector<PreparedTrajectory> m_owned;
     std::vector<core::TrajectoryView> m_state;
-    std::optional<JoinState> m_owned_join;
+    std::optional<SimilarityState> m_owned_similarity;
     std::optional<RangeState> m_owned_range;
     std::optional<KnnState> m_owned_knn;
-    JoinState &m_join;
+    SimilarityState &m_similarity;
     RangeState &m_range;
     KnnState &m_knn;
     std::vector<double> m_separable, m_state_error;
@@ -878,12 +884,12 @@ Teacher::Teacher(const core::TrajectoryDb &db, TeacherWorkloads workloads,
     : m_db(db), m_workloads(std::move(workloads)), m_objective(db, m_workloads, config),
       m_seed(seed) {
     const auto &floors = m_objective.floors();
-    std::cout << std::format("teacher: {} join pairs ({} positive), floors knn {:.4f}, range "
-                             "{:.4f}, where {:.4f}, join {:.4f}, shape {:.4f}, margin {:.4f}\n",
-                             m_objective.pair_count(), m_objective.positive_count(),
-                             floors[Objective::Knn], floors[Objective::Range],
-                             floors[Objective::Where], floors[Objective::Join],
-                             floors[Objective::Shape], floors[Objective::Margin]);
+    std::cout << std::format(
+        "teacher: {} similarity pairs ({} positive), floors knn {:.4f}, range "
+        "{:.4f}, where {:.4f}, similarity {:.4f}, shape {:.4f}, margin {:.4f}\n",
+        m_objective.pair_count(), m_objective.positive_count(), floors[Objective::Knn],
+        floors[Objective::Range], floors[Objective::Where], floors[Objective::Similarity],
+        floors[Objective::Shape], floors[Objective::Margin]);
 }
 
 std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::string> arms) const {

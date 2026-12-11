@@ -14,14 +14,15 @@ void print_scores(const evaluator::ScoreTable &scores) {
     std::cout << "  where: average hit=" << scores.where.average_hit
               << ", within radius=" << scores.where.within_radius << '\n';
     std::cout << "  range F1: " << scores.range_f1 << ", recall: " << scores.range_recall << '\n';
-    std::cout << "  join F1: " << scores.join.f1 << ", precision: " << scores.join.precision
-              << ", recall: " << scores.join.recall << ", micro F1: " << scores.join.micro_f1
-              << '\n';
+    std::cout << "  similarity F1: " << scores.similarity.f1
+              << ", precision: " << scores.similarity.precision
+              << ", recall: " << scores.similarity.recall
+              << ", micro F1: " << scores.similarity.micro_f1 << '\n';
 }
 
 void print_normalized(const evaluator::NormalizedScores &scores) {
     std::cout << "  normalized: knn=" << scores.knn << ", range=" << scores.range
-              << ", where=" << scores.where << ", join=" << scores.join
+              << ", where=" << scores.where << ", similarity=" << scores.similarity
               << ", combined J4=" << scores.combined << '\n';
 }
 
