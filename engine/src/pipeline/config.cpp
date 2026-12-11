@@ -130,10 +130,16 @@ void parse_teacher_config(Config &config, const json &section) {
 }
 
 void parse_student_config(Config &config, const json &section) {
-    validate_keys(section, {"rb_passes", "train_shares"}, "student");
+    validate_keys(section, {"rb_passes", "train_shares", "model"}, "student");
     auto &s = config.student;
     s.rb_passes = section.value("rb_passes", s.rb_passes);
     s.train_shares = section.value("train_shares", s.train_shares);
+    if (section.contains("model")) {
+        const auto model_path = section.at("model").get<std::string>();
+        if (model_path.empty())
+            throw std::invalid_argument("config: student.model must not be empty");
+        s.model = model_path;
+    }
     if (s.rb_passes < 0)
         throw std::invalid_argument("config: student.rb_passes must be non-negative");
     if (s.train_shares.empty())

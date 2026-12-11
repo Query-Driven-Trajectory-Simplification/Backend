@@ -310,16 +310,20 @@ TEST_F(Config, ReadsAndValidatesStudentSection) {
     EXPECT_EQ(def.student.rb_passes, 2);
     EXPECT_EQ(pipeline::student_selector_shape(def), student::SelectorShape{});
     EXPECT_EQ(def.student.train_shares, (std::vector<double>{0.0025, 0.01, 0.02}));
+    EXPECT_FALSE(def.student.model);
 
     const auto ok = pipeline::load_config(write_config(
         "student_ok.json", R"({"data_path": "d", "where": {"probes_per_trajectory": 32},
-            "student": {"rb_passes": 1, "train_shares": [0.01, 0.02]}})"));
+            "student": {"rb_passes": 1, "train_shares": [0.01, 0.02], "model": "m.bin"}})"));
     EXPECT_EQ(pipeline::student_selector_shape(ok).rb_passes, 1);
     EXPECT_EQ(pipeline::student_selector_shape(ok).probes, 32u);
     EXPECT_EQ(ok.student.train_shares, (std::vector<double>{0.01, 0.02}));
+    ASSERT_TRUE(ok.student.model);
+    EXPECT_EQ(*ok.student.model, "m.bin");
 
-    for (const char *bad : {R"({"rb_passes": -1})", R"({"train_shares": []})",
-                            R"({"train_shares": [0.0]})", R"({"enabled": true})"}) {
+    for (const char *bad :
+         {R"({"rb_passes": -1})", R"({"train_shares": []})", R"({"train_shares": [0.0]})",
+          R"({"model": ""})", R"({"enabled": true})"}) {
         SCOPED_TRACE(bad);
         const auto contents = std::string(R"({"data_path": "d", "student": )") + bad + "}";
         EXPECT_THROW(pipeline::load_config(write_config("student_bad.json", contents)),

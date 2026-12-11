@@ -2,10 +2,12 @@
 
 #include "backend/engine/core/simplification.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
+#include "backend/engine/teacher/curves.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/workloads.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -25,6 +27,35 @@ namespace teacher {
 //                        exact J_T rises
 inline constexpr std::array<std::string_view, 4> kArms{"BUDGET_RDP", "BUDGET_CHOICE", "BUDGET_LOOP",
                                                        "BUDGET_LOOP_REFINE"};
+
+inline constexpr std::array<std::string_view, 5> kRecipes{"RDP", "SED", "UNIFORM", "GREEDY",
+                                                          "GREEDY_JOINT"};
+
+struct Trace {
+    struct Step {
+        std::string stage;
+        std::size_t round = 0;
+        double j_t = 0.0;
+        bool exact = false;
+        std::size_t candidates = 0, accepted = 0;
+        double seconds = 0.0;
+        std::optional<std::array<double, kTermCount>> terms{};
+    };
+    struct Move {
+        std::string stage;
+        std::size_t round = 0;
+        std::size_t trajectory = 0;
+        std::optional<std::size_t> partner;
+        int from_recipe = -1, to_recipe = -1;
+        double gain = 0.0;
+    };
+    std::vector<std::size_t> caps, equal_budgets, rdp_budgets, budgets, final_budgets;
+    std::vector<int> choice, loop;
+    std::vector<Curve> curves, rdp_curves;
+    std::vector<Step> steps;
+    std::vector<Move> moves;
+    std::chrono::steady_clock::time_point started;
+};
 
 bool is_arm(std::string_view name);
 // Throws std::invalid_argument on an unknown or repeated arm
@@ -56,7 +87,8 @@ class Teacher {
     Teacher &operator=(const Teacher &) = delete;
 
     // The requested arms, in order
-    std::vector<Arm> run(std::size_t total_budget, std::span<const std::string> arms) const;
+    std::vector<Arm> run(std::size_t total_budget, std::span<const std::string> arms,
+                         Trace *trace = nullptr) const;
 
     // RECIPE_<recipe>: one recipe for every trajectory at equal budgets
     std::vector<Arm> single_recipes(std::size_t total_budget) const;

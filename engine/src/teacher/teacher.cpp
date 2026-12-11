@@ -36,14 +36,38 @@ enum CandidateIndex : std::size_t {
 };
 
 // Classic selectors, then pure query greedy and adaptive joint greedy
-constexpr std::array<std::string_view, kCandidateCount> kCandidates{"RDP", "SED", "UNIFORM",
-                                                                    "GREEDY", "GREEDY_JOINT"};
+constexpr const auto &kCandidates = kRecipes;
+static_assert(kRecipes.size() == kCandidateCount);
 constexpr std::size_t kMaxResponsePasses = 10;
 constexpr std::size_t kKnnWatchFactor = 3;
 constexpr std::size_t kMaxRefineCycles = 3; // 2 (refine -> point-trade) cycles + final refine
 constexpr std::size_t kMaxRefineRounds = 8;
 constexpr double kMinRoundGain = 1.5e-4;
 constexpr double kMinImprovement = 1e-12;
+
+double since(const Trace &trace) { return core::seconds_since(trace.started); }
+
+std::array<double, kTermCount> normalised(const Objective &objective,
+                                          const Objective::Terms &terms) {
+    std::array<double, kTermCount> out{};
+    for (std::size_t k = 0; k < kTermCount; ++k) {
+        const double floor = objective.floors()[k];
+        out[k] = floor >= 1.0 ? std::numeric_limits<double>::quiet_NaN()
+                              : (terms[k] - floor) / (1.0 - floor);
+    }
+    return out;
+}
+
+std::vector<std::size_t> sizes(const KeptPointsPerTrajectory &kept) {
+    std::vector<std::size_t> out(kept.size());
+    for (std::size_t i = 0; i < kept.size(); ++i)
+        out[i] = kept[i].size();
+    return out;
+}
+
+std::vector<int> recipes(const std::vector<std::size_t> &method) {
+    return {method.begin(), method.end()};
+}
 
 // candidates[c][i]: trajectory i simplified by kCandidates[c] at budgets[i]
 using Candidates = std::array<KeptPointsPerTrajectory, kCandidates.size()>;
@@ -371,7 +395,7 @@ class Search {
     Trackers trackers() { return {*m_knn, *m_similarity, *m_range}; }
 
     // Once: the trackers are updated in place
-    Methods run(std::uint64_t seed) {
+    Methods run(std::uint64_t seed, Trace *trace) {
         auto method = m_start;
         auto &similarity = *m_similarity;
         auto &range = *m_range;
@@ -411,6 +435,10 @@ class Search {
                 }
                 if (best == method[i])
                     continue;
+                if (trace)
+                    trace->moves.push_back({"loop", pass, i, std::nullopt,
+                                            static_cast<int>(method[i]), static_cast<int>(best),
+                                            best_gain});
                 method[i] = best;
                 ++switches;
                 similarity.apply(best_proposal);
@@ -421,6 +449,9 @@ class Search {
                 "teacher:   pass {}: {} switches, similarity F1 {:.4f}, knn {:.4f}, "
                 "{:.1f} s\n",
                 pass, switches, similarity.metric(), knn.metric(), core::seconds_since(start));
+            if (trace)
+                trace->steps.push_back({"loop", pass, std::numeric_limits<double>::quiet_NaN(),
+                                        false, m_order.size(), switches, since(*trace)});
             if (switches == 0)
                 break;
         }
@@ -478,11 +509,11 @@ class Refiner {
   public:
     Refiner(const core::TrajectoryDb &db, const Objective &objective,
             const std::vector<std::size_t> &caps, Makers &makers, KeptPointsPerTrajectory kept,
-            double start_value, Search::Trackers *reused)
+            double start_value, Search::Trackers *reused, Trace *trace)
         : m_db(db), m_objective(objective), m_caps(caps), m_makers(makers), m_kept(std::move(kept)),
           m_state(db.size()), m_similarity(init_similarity(reused)), m_range(init_range(reused)),
           m_knn(init_knn(reused)), m_separable(db.size()), m_state_error(db.size()),
-          m_value(start_value) {
+          m_value(start_value), m_trace(trace) {
         core::parallel_for(m_db.size(), [&](std::size_t i) {
             const auto prof = m_objective.deviation_profile(i, m_state[i]);
             m_state_error[i] = prof.max_m;
@@ -647,6 +678,9 @@ class Refiner {
             if (active.empty()) {
                 std::cout << std::format("teacher: {} round {}: 0 candidates, sweep {:.1f} s\n",
                                          label, round, sweep_s);
+                if (m_trace)
+                    m_trace->steps.push_back(
+                        {std::string(label), round, m_value, false, 0, 0, since(*m_trace)});
                 break;
             }
             std::vector<std::pair<std::size_t, std::span<const std::size_t>>> additions;
@@ -684,8 +718,14 @@ class Refiner {
                                 move.deviation_m);
                     m_value += gain;
                     ++accepted;
+                    if (m_trace)
+                        m_trace->moves.push_back(
+                            {std::string(label), round, i, std::nullopt, -1, -1, gain});
                 }
             }
+            if (m_trace)
+                m_trace->steps.push_back({std::string(label), round, m_value, false, active.size(),
+                                          accepted, since(*m_trace)});
             std::cout << std::format(
                 "teacher: {} round {}: {} candidates, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
@@ -746,6 +786,9 @@ class Refiner {
             if (pairs.empty()) {
                 std::cout << std::format("teacher: {} round {}: 0 pairs, sweep {:.1f} s\n", label,
                                          round, sweep_s);
+                if (m_trace)
+                    m_trace->steps.push_back(
+                        {std::string(label), round, m_value, false, 0, 0, since(*m_trace)});
                 break;
             }
 
@@ -804,6 +847,9 @@ class Refiner {
                                 b_move.separable, b_move.deviation_m);
                     m_value += seller_gain + buyer_gain;
                     ++accepted;
+                    if (m_trace)
+                        m_trace->moves.push_back({std::string(label), round, buyer, seller, -1, -1,
+                                                  seller_gain + buyer_gain});
                 } else {
                     commit_move(
                         seller, SimilarityState::Proposal{seller, 0.0, std::move(old_similarity)},
@@ -812,6 +858,9 @@ class Refiner {
                 }
             }
             total_accepted += accepted;
+            if (m_trace)
+                m_trace->steps.push_back({std::string(label), round, m_value, false, pair_count,
+                                          accepted, since(*m_trace)});
             std::cout << std::format(
                 "teacher: {} round {}: {} pairs, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
@@ -838,13 +887,14 @@ class Refiner {
     KnnState &m_knn;
     std::vector<double> m_separable, m_state_error;
     double m_value = 0.0;
+    Trace *m_trace = nullptr;
 };
 
 Refined refine_points(const core::TrajectoryDb &db, const Objective &objective,
                       const std::vector<std::size_t> &caps, Makers &makers,
-                      KeptPointsPerTrajectory kept, double start_value,
-                      Search::Trackers *reused = nullptr) {
-    return Refiner(db, objective, caps, makers, std::move(kept), start_value, reused).run();
+                      KeptPointsPerTrajectory kept, double start_value, Search::Trackers *reused,
+                      Trace *trace) {
+    return Refiner(db, objective, caps, makers, std::move(kept), start_value, reused, trace).run();
 }
 
 std::string wins(const Methods &method) {
@@ -892,8 +942,13 @@ Teacher::Teacher(const core::TrajectoryDb &db, TeacherWorkloads workloads,
         floors[Objective::Shape], floors[Objective::Margin]);
 }
 
-std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::string> arms) const {
+std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::string> arms,
+                              Trace *trace) const {
     check_arms(arms);
+    if (trace) {
+        *trace = {};
+        trace->started = std::chrono::steady_clock::now();
+    }
     const auto requested = [&](std::string_view name) {
         return std::ranges::find(arms, name) != arms.end();
     };
@@ -924,6 +979,11 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
         const auto metrics = known ? *known : objective.metrics(kept);
         const double j_t = objective.total(metrics);
         std::cout << std::format("teacher {}: {}, J_T {:.4f}\n", name, wins(method), j_t);
+        if (trace) {
+            trace->steps.push_back({std::string(name), 0, j_t, true, 0, 0, since(*trace),
+                                    normalised(objective, metrics)});
+            trace->final_budgets = sizes(kept);
+        }
         outputs[std::string(name)] = {std::string(name), core::to_simplification(kept), j_t,
                                       metrics};
         return metrics;
@@ -950,11 +1010,19 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     timed("candidates");
     const auto curves = build_curves(db, objective, partners, caps, makers, !needs_candidates);
     timed(std::format("value curves up to {} points", cap));
+    if (trace) {
+        trace->caps = caps;
+        trace->equal_budgets = equal_budgets;
+        trace->curves = needs_candidates ? curves.best : curves.rdp;
+        trace->rdp_curves = curves.rdp;
+    }
 
     if (want_budget_rdp) {
         double value = 0;
         const auto budgets = allocate(curves.rdp, total_budget, &value);
         report("RDP allocation", value, budgets);
+        if (trace)
+            trace->rdp_budgets = budgets;
         keep("BUDGET_RDP", make_selected(objective, budgets, caps, makers, rdp_methods),
              rdp_methods);
     }
@@ -965,6 +1033,10 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
     const auto budgets = allocate(curves.best, total_budget, &value);
     report("allocation", value, budgets);
     const auto choice = curve_methods(curves.best, budgets);
+    if (trace) {
+        trace->budgets = budgets;
+        trace->choice = recipes(choice);
+    }
     if (!needs_loop) {
         if (want_choice)
             keep("BUDGET_CHOICE", make_selected(objective, budgets, caps, makers, choice), choice);
@@ -978,8 +1050,14 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
 
     Search search(db, objective, candidates, choice);
     const auto checked = checked_loop(objective, candidates, choice, choice_metrics,
-                                      search.run(m_seed), "BUDGET_LOOP");
+                                      search.run(m_seed, trace), "BUDGET_LOOP");
     timed("BUDGET_LOOP");
+    if (trace) {
+        trace->loop = recipes(checked.methods);
+        if (!want_loop)
+            trace->steps.push_back({"BUDGET_LOOP", 0, checked.value, true, 0, 0, since(*trace),
+                                    normalised(objective, checked.metrics)});
+    }
     if (want_loop)
         keep("BUDGET_LOOP", assemble(candidates, checked.methods), checked.methods,
              checked.metrics);
@@ -987,10 +1065,16 @@ std::vector<Arm> Teacher::run(std::size_t total_budget, std::span<const std::str
         auto trackers = search.trackers();
         auto refined =
             refine_points(db, objective, caps, makers, assemble(candidates, checked.methods),
-                          checked.value, checked.reverted ? nullptr : &trackers);
+                          checked.value, checked.reverted ? nullptr : &trackers, trace);
         outputs["BUDGET_LOOP_REFINE"] = {"BUDGET_LOOP_REFINE",
                                          core::to_simplification(refined.kept), refined.value,
                                          refined.metrics};
+        if (trace) {
+            trace->steps.push_back(
+                {"BUDGET_LOOP_REFINE", 0, refined.value, true, 0, 0, since(*trace),
+                 normalised(objective, refined.metrics.value_or(checked.metrics))});
+            trace->final_budgets = sizes(refined.kept);
+        }
         timed("BUDGET_LOOP_REFINE");
     }
     return collect(outputs, arms);

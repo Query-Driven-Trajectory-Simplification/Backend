@@ -10,6 +10,8 @@
 #include "backend/engine/selection/rdp.hpp"
 #include "backend/engine/selection/selector.hpp"
 #include "backend/engine/split/split.hpp"
+#include "backend/engine/student/point_selection/point_selection.hpp"
+#include "backend/engine/student/student.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
 
@@ -21,6 +23,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace pipeline {
 
@@ -77,6 +80,22 @@ void run(const Config &config) {
 
     const Scorer scorer(database, workloads, config);
 
+    std::optional<student::StudentModel> student_model;
+    std::optional<student::StudentInputs> student_inputs;
+    if (config.student.model) {
+        student_model = student::load_model(*config.student.model);
+        student_inputs =
+            student::build_student_inputs(database, config.range, student_selector_shape(config));
+        for (const auto *suffix : {"training", "heldout"}) {
+            auto log = *config.student.model;
+            log += std::format(".{}.csv", suffix);
+            if (config.export_results && std::filesystem::exists(log))
+                std::filesystem::copy_file(
+                    log, config.export_dir / std::format("student_{}.csv", suffix),
+                    std::filesystem::copy_options::overwrite_existing);
+        }
+    }
+
     for (const double share : config.budget_shares) {
         const std::size_t budget = allocation::total_budget(database, share);
 
@@ -108,10 +127,30 @@ void run(const Config &config) {
 
         if (teacher) {
             std::cout << "teacher at " << share * 100 << "%\n";
-            for (const auto &arm : teacher->run(budget, config.teacher.arms))
+            teacher::Trace trace;
+            const auto arms =
+                teacher->run(budget, config.teacher.arms, config.export_results ? &trace : nullptr);
+            if (config.export_results)
+                io::export_teacher_trace(config.export_dir, std::format("{:g}pct", share * 100),
+                                         database, trace);
+            for (const auto &arm : arms)
                 scorer.score(
                     std::format("{}% {} (J_T {:.4f})", share * 100, arm.name, arm.objective),
                     std::format("{}_{:g}pct", arm.name, share * 100), arm.simplification);
+        }
+
+        if (student_model) {
+            const auto budgets = student::predict_budgets(*student_inputs, *student_model, budget);
+            const auto weights = student::predict_selector_weights(
+                *student_model, student_inputs->features, student_inputs->lengths, budgets);
+            const auto kept = student::select_points(database, *student_inputs, budgets, weights);
+            const auto name = std::format("{:g}pct", share * 100);
+            if (config.export_results)
+                io::export_student(config.export_dir /
+                                       std::format("student_trajectories_{}.parquet", name),
+                                   database, budgets, {}, weights, false);
+            scorer.score(std::format("{}% STUDENT", share * 100), "STUDENT_" + name,
+                         core::to_simplification(kept));
         }
     }
 }

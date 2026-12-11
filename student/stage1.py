@@ -86,6 +86,7 @@ def train_stage1(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=MIN_LEARNING_RATE)
 
     model.train()
+    history = []
     for _ in range(epochs):
         optimizer.zero_grad()
         marginal_curves = model(features_t)
@@ -95,7 +96,8 @@ def train_stage1(
             loss = loss + F.huber_loss(torch.log(pred_budgets), torch.log(target), delta=HUBER_DELTA)
         loss = loss / len(target_budgets)
         loss.backward()
+        history.append((loss.item(), scheduler.get_last_lr()[0]))
         optimizer.step()
         scheduler.step()
     model.eval()
-    return model, mean, std
+    return model, mean, std, history

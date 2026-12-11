@@ -14,6 +14,7 @@
 #include "backend/engine/evaluator/range_robustness.hpp"
 #include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
+#include "backend/engine/io/workload_export.hpp"
 #include "backend/engine/pipeline/config.hpp"
 #include "backend/engine/pipeline/test_workloads.hpp"
 #include "backend/engine/query/similarity.hpp"
@@ -46,6 +47,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -143,8 +145,10 @@ struct CliArgs {
     std::optional<std::filesystem::path> model_half1_path;
     std::optional<std::filesystem::path> teacher_dir;
     std::optional<std::filesystem::path> csv_path;
+    std::optional<std::filesystem::path> export_dir;
     bool per_half_inputs = false;
     bool range_robustness = false;
+    std::size_t range_boxes = 128000;
 };
 
 CliArgs parse_args(int argc, char **argv) {
@@ -177,10 +181,14 @@ CliArgs parse_args(int argc, char **argv) {
             args.teacher_dir = next_value();
         else if (flag == "--csv")
             args.csv_path = next_value();
+        else if (flag == "--export-dir")
+            args.export_dir = next_value();
         else if (flag == "--per-half-inputs")
             args.per_half_inputs = true;
         else if (flag == "--range-robustness")
             args.range_robustness = true;
+        else if (flag == "--range-boxes")
+            args.range_boxes = std::stoull(next_value());
         else
             throw std::invalid_argument("unknown flag: " + flag);
     }
@@ -359,6 +367,16 @@ TeacherShareExport load_teacher_share(const std::optional<std::filesystem::path>
     return out;
 }
 
+struct TimingBreakdown {
+    double total_ms = 0.0;
+    double setup_ms = 0.0;
+    double range_ms = 0.0;
+    double feature_ms = 0.0;
+    double pool_ms = 0.0;
+    double ml_ms = 0.0;
+    double decode_ms = 0.0;
+};
+
 struct EvalReporter {
     const core::TrajectoryDb &db;
     const pipeline::Config &config;
@@ -403,9 +421,11 @@ struct EvalReporter {
                     out << header;
                 return out;
             };
-            csv_out.emplace(
-                open(*csv_path,
-                     "split,seed,method,share_pct,j4,knn,range,where,similarity,usimilarity,ms\n"));
+            csv_out.emplace(open(*csv_path,
+                                 "split,seed,method,share_pct,j4,knn,range,where,similarity,"
+                                 "usimilarity,ms,setup_ms,range_ms,feature_ms,pool_ms,ml_ms,"
+                                 "decode_ms,knn_raw,range_raw,where_raw,where_within_radius,"
+                                 "similarity_raw\n"));
             if (open_pool_csv) {
                 auto pool_path = *csv_path;
                 pool_path.replace_filename(csv_path->stem().string() + "_pool.csv");
@@ -426,11 +446,36 @@ struct EvalReporter {
 
     void report(const std::string &label, double share, std::size_t total_budget,
                 const core::KeptPointsPerTrajectory &kept, double ms) {
+        report(label, share, total_budget, kept,
+               TimingBreakdown{.total_ms = ms, .setup_ms = 0.0, .ml_ms = 0.0, .decode_ms = ms});
+    }
+
+    void report(const std::string &label, double share, std::size_t total_budget,
+                const core::KeptPointsPerTrajectory &kept, const TimingBreakdown &timing,
+                const std::optional<std::filesystem::path> &export_dir = std::nullopt,
+                std::string_view export_name = {}) {
         validate_kept(kept, db, total_budget);
         const auto simplified_db = core::materialize(db, kept);
-        const auto raw_scores =
-            evaluator::Evaluator(db, simplified_db, test, config.where_scoring).evaluate().scores;
+        const auto evaluation =
+            evaluator::Evaluator(db, simplified_db, test, config.where_scoring).evaluate();
+        const auto &raw_scores = evaluation.scores;
         const auto norm = evaluator::normalize_scores(raw_scores, floor_scores);
+
+        if (export_dir && !export_name.empty()) {
+            io::export_trajectories(*export_dir, export_name, simplified_db);
+            io::export_results(*export_dir, export_name, evaluation);
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            const std::array<io::ScoreRow, 6> rows{{
+                {"knn", raw_scores.knn.recall_at_k, floor_scores.knn.recall_at_k, norm.knn},
+                {"range", raw_scores.range_f1, floor_scores.range_f1, norm.range},
+                {"where", raw_scores.where.average_hit, floor_scores.where.average_hit, norm.where},
+                {"similarity", raw_scores.similarity.f1, floor_scores.similarity.f1,
+                 norm.similarity_f1},
+                {"similarity_grid", nan, nan, norm.similarity},
+                {"J4", nan, nan, norm.combined},
+            }};
+            io::export_scores(*export_dir, export_name, rows);
+        }
 
         double unseen_sum = 0.0;
         for (std::size_t idx = 0; idx < unseen_similarities.size(); ++idx) {
@@ -445,13 +490,17 @@ struct EvalReporter {
             "RESULT | {:<20} | {:5.2f}% | J4 {:6.4f} | kNN {:6.4f} | Rng {:6.4f} | Where {:6.4f} | "
             "Sim {:6.4f} | uSim {:6.4f} | {:7.1f}ms\n",
             label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where, norm.similarity,
-            unseen_similarity, ms);
+            unseen_similarity, timing.total_ms);
         std::cout.flush();
         if (csv_out) {
             *csv_out << std::format(
-                "{},{},{},{:.2f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.1f}\n", split_label,
-                seed, label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where,
-                norm.similarity, unseen_similarity, ms);
+                "{},{},{},{:.2f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.4f},{:.1f},{:.1f},{:.1f},"
+                "{:.1f},{:.1f},{:.1f},{:.1f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f}\n",
+                split_label, seed, label, share * 100.0, norm.combined, norm.knn, norm.range,
+                norm.where, norm.similarity, unseen_similarity, timing.total_ms, timing.setup_ms,
+                timing.range_ms, timing.feature_ms, timing.pool_ms, timing.ml_ms, timing.decode_ms,
+                raw_scores.knn.recall_at_k, raw_scores.range_f1, raw_scores.where.average_hit,
+                raw_scores.where.within_radius, raw_scores.similarity.f1);
             csv_out->flush();
         }
         if (rr_suites) {
@@ -494,8 +543,8 @@ std::vector<std::array<double, 3>> preset_grid() {
 void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
                 const SplitData &split_data, const CliArgs &args, std::uint64_t seed) {
     std::filesystem::create_directories(args.out_dir);
-    const auto input_ctx =
-        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
+    const auto input_ctx = student::build_student_inputs(
+        db, config.range, pipeline::student_selector_shape(config), args.range_boxes);
 
     std::vector<std::uint32_t> lengths(db.size());
     for (std::size_t i = 0; i < db.size(); ++i)
@@ -539,7 +588,13 @@ void run_export(const core::TrajectoryDb &db, const pipeline::Config &config,
     const std::vector<std::string> arms{"BUDGET_RDP", "BUDGET_LOOP_REFINE"};
     for (double share : missing) {
         auto t_share = std::chrono::steady_clock::now();
-        const auto results = teacher_model.run(allocation::total_budget(db, share), arms);
+        teacher::Trace trace;
+        const auto results = teacher_model.run(allocation::total_budget(db, share), arms,
+                                               args.export_dir ? &trace : nullptr);
+        if (args.export_dir)
+            io::export_teacher_trace(*args.export_dir,
+                                     std::format("{}_{:g}pct", split_data.label, share * 100), db,
+                                     trace);
         const auto rdp_kept = core::to_kept(results[0].simplification);
         const auto refine_kept = core::to_kept(results[1].simplification);
 
@@ -572,8 +627,8 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
             throw std::runtime_error("write failed: " + (args.out_dir / "presets.json").string());
     }
 
-    const auto input_ctx =
-        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
+    const auto input_ctx = student::build_student_inputs(
+        db, config.range, pipeline::student_selector_shape(config), args.range_boxes);
     const auto workloads = load_teacher_workloads(db, config, split_data, seed);
     const teacher::Objective objective(db, workloads, pipeline::teacher_objective_config(config));
 
@@ -648,8 +703,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
     auto t_workloads = std::chrono::steady_clock::now();
     EvalReporter reporter(db, pool, config, split_data.label, seed, args.csv_path, true,
                           args.range_robustness);
-    const auto input_ctx =
-        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
+    const auto input_ctx = student::build_student_inputs(
+        db, config.range, pipeline::student_selector_shape(config), args.range_boxes);
     std::cerr << std::format("[eval] test workloads, floor and student inputs in {:.2f}s\n",
                              core::seconds_since(t_workloads));
 
@@ -701,8 +756,25 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
             if (name == "S1") {
                 // The student through its own inference call; its time is all of inference
                 const auto out = student::simplify_database(db, input_ctx, *model, total_budget);
-                reporter.report("STUDENT", share, total_budget, out.kept,
-                                input_ctx.ms() + out.ml_ms + out.decode_ms);
+                reporter.report(
+                    "STUDENT", share, total_budget, out.kept,
+                    TimingBreakdown{.total_ms = input_ctx.ms() + out.ml_ms + out.decode_ms,
+                                    .setup_ms = input_ctx.ms(),
+                                    .range_ms = input_ctx.range_ms,
+                                    .feature_ms = input_ctx.feature_ms,
+                                    .pool_ms = input_ctx.pool_ms,
+                                    .ml_ms = out.ml_ms,
+                                    .decode_ms = out.decode_ms});
+                if (args.export_dir) {
+                    const auto weights = student::predict_selector_weights(
+                        *model, input_ctx.features, input_ctx.lengths, budgets);
+                    const auto teacher_budgets =
+                        teacher.kept ? kept_sizes(*teacher.kept) : std::vector<std::size_t>{};
+                    io::export_student(*args.export_dir /
+                                           std::format("student_heldout_{}_{:g}pct.parquet",
+                                                       split_data.label, share * 100),
+                                       db, budgets, teacher_budgets, weights, true);
+                }
             } else {
                 auto [kept, ms] = timed([&] {
                     const auto weights = student::predict_selector_weights(
@@ -791,23 +863,34 @@ void run_eval_full(const core::TrajectoryDb &full_db, const core::TrajectoryDb &
                           args.range_robustness);
     const auto selector_shape = pipeline::student_selector_shape(config);
     student::StudentInputs input_h0, input_h1;
-    double inputs_ms = 0.0;
+    double inputs_ms = 0.0, range_ms = 0.0, feature_ms = 0.0, pool_ms = 0.0;
     if (!args.per_half_inputs) {
-        const auto full_in = student::build_student_inputs(full_db, config.range, selector_shape);
+        const auto full_in =
+            student::build_student_inputs(full_db, config.range, selector_shape, args.range_boxes);
         inputs_ms = full_in.ms();
+        range_ms = full_in.range_ms;
+        feature_ms = full_in.feature_ms;
+        pool_ms = full_in.pool_ms;
         input_h0 = slice_inputs(full_in, halves.half0);
         input_h1 = slice_inputs(full_in, halves.half1);
         std::cerr << std::format(
-            "[eval-full] workloads, floor and full-D inputs in {:.2f}s (inputs={:.1f}ms)\n",
-            core::seconds_since(t_setup), inputs_ms);
+            "[eval-full] workloads, floor and full-D inputs ({} boxes) in {:.2f}s "
+            "(setup={:.1f}ms: range={:.1f}ms, feats={:.1f}ms, pool={:.1f}ms)\n",
+            args.range_boxes, core::seconds_since(t_setup), inputs_ms, range_ms, feature_ms,
+            pool_ms);
     } else {
-        input_h0 = student::build_student_inputs(db_h0, config.range, selector_shape);
-        input_h1 = student::build_student_inputs(db_h1, config.range, selector_shape);
+        input_h0 =
+            student::build_student_inputs(db_h0, config.range, selector_shape, args.range_boxes);
+        input_h1 =
+            student::build_student_inputs(db_h1, config.range, selector_shape, args.range_boxes);
         inputs_ms = input_h0.ms() + input_h1.ms();
+        range_ms = input_h0.range_ms + input_h1.range_ms;
+        feature_ms = input_h0.feature_ms + input_h1.feature_ms;
+        pool_ms = input_h0.pool_ms + input_h1.pool_ms;
         std::cerr << std::format(
-            "[eval-full] workloads, floor and per-half inputs in {:.2f}s (inputs h0={:.1f}ms, "
-            "h1={:.1f}ms)\n",
-            core::seconds_since(t_setup), input_h0.ms(), input_h1.ms());
+            "[eval-full] workloads, floor and per-half inputs ({} boxes/half) in {:.2f}s "
+            "(setup h0={:.1f}ms, h1={:.1f}ms)\n",
+            args.range_boxes, core::seconds_since(t_setup), input_h0.ms(), input_h1.ms());
     }
 
     const student::SelectorWeights fixed_for_h0{
@@ -821,6 +904,23 @@ void run_eval_full(const core::TrajectoryDb &full_db, const core::TrajectoryDb &
                      const core::KeptPointsPerTrajectory &kept1) {
         return merge_halves(kept0, halves.half0, kept1, halves.half1, full_db.size());
     };
+
+    if (args.export_dir) {
+        io::export_workloads(*args.export_dir, full_db, reporter.test_workloads.range.queries,
+                             reporter.test_workloads.knn, reporter.test_workloads.similarity);
+        auto copy_training_csv = [&](const std::filesystem::path &model_path,
+                                     std::string_view dest_name) {
+            auto log = model_path;
+            log += ".training.csv";
+            if (std::filesystem::exists(log))
+                std::filesystem::copy_file(log, *args.export_dir / dest_name,
+                                           std::filesystem::copy_options::overwrite_existing);
+        };
+        copy_training_csv(*args.model_half0_path, "student_training_half0.csv");
+        copy_training_csv(*args.model_half1_path, "student_training_half1.csv");
+        if (!std::filesystem::exists(*args.export_dir / "student_training.csv"))
+            copy_training_csv(*args.model_half0_path, "student_training.csv");
+    }
 
     for (double share : config.budget_shares) {
         const std::size_t total_budget = allocation::total_budget(full_db, share);
@@ -897,10 +997,40 @@ void run_eval_full(const core::TrajectoryDb &full_db, const core::TrajectoryDb &
             if (entry.name == "S1") {
                 const auto out0 = student::simplify_database(db_h0, input_h0, model_h1, budget_h0);
                 const auto out1 = student::simplify_database(db_h1, input_h1, model_h0, budget_h1);
-                const double total_ms =
-                    inputs_ms + out0.ml_ms + out0.decode_ms + out1.ml_ms + out1.decode_ms;
+                const double ml_ms = out0.ml_ms + out1.ml_ms;
+                const double decode_ms = out0.decode_ms + out1.decode_ms;
+                const auto share_name = std::format("{:g}pct", share * 100);
                 reporter.report("STUDENT", share, total_budget, merge(out0.kept, out1.kept),
-                                total_ms);
+                                TimingBreakdown{.total_ms = inputs_ms + ml_ms + decode_ms,
+                                                .setup_ms = inputs_ms,
+                                                .range_ms = range_ms,
+                                                .feature_ms = feature_ms,
+                                                .pool_ms = pool_ms,
+                                                .ml_ms = ml_ms,
+                                                .decode_ms = decode_ms},
+                                args.export_dir, "STUDENT_" + share_name);
+                if (args.export_dir) {
+                    const auto w0 = student::predict_selector_weights(model_h1, input_h0.features,
+                                                                      input_h0.lengths, s1_h0);
+                    const auto w1 = student::predict_selector_weights(model_h0, input_h1.features,
+                                                                      input_h1.lengths, s1_h1);
+                    std::vector<std::size_t> merged_budgets(full_db.size());
+                    std::vector<student::SelectorWeights> merged_weights(full_db.size());
+                    for (std::size_t i = 0; i < halves.half0.size(); ++i) {
+                        merged_budgets[halves.half0[i]] = s1_h0[i];
+                        merged_weights[halves.half0[i]] = w0[i];
+                    }
+                    for (std::size_t i = 0; i < halves.half1.size(); ++i) {
+                        merged_budgets[halves.half1[i]] = s1_h1[i];
+                        merged_weights[halves.half1[i]] = w1[i];
+                    }
+                    const auto teacher_budgets =
+                        teacher.kept ? kept_sizes(*teacher.kept) : std::vector<std::size_t>{};
+                    io::export_student(
+                        *args.export_dir /
+                            std::format("student_trajectories_{}.parquet", share_name),
+                        full_db, merged_budgets, teacher_budgets, merged_weights, true);
+                }
             } else {
                 auto [kept, ms] = timed([&] {
                     const auto w0 = student::predict_selector_weights(model_h1, input_h0.features,

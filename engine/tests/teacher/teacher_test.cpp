@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -873,6 +874,49 @@ TEST_F(TeacherTest, ArmsKeepTheBudgetAndBestResponseOnlyImproves) {
     }
     EXPECT_GE(loop_jt, choice_jt - 1e-12);
     EXPECT_GE(refine_jt, loop_jt - 1e-12);
+}
+
+TEST_F(TeacherTest, TraceMatchesTheArmsAndLeavesThemUnchanged) {
+    const auto db = random_db(3, 30, 25);
+    auto workloads = teacher::load_or_build_workloads(db, small_config(), 11, m_dir);
+    const teacher::Teacher model(db, std::move(workloads), {}, 11);
+    const std::vector<std::string> arms(teacher::kArms.begin(), teacher::kArms.end());
+    const std::size_t budget = 2 * db.size() + 40;
+    teacher::Trace trace;
+    const auto traced = model.run(budget, arms, &trace);
+    const auto plain = model.run(budget, arms);
+
+    ASSERT_EQ(traced.size(), plain.size());
+    for (std::size_t a = 0; a < traced.size(); ++a)
+        EXPECT_EQ(traced[a].objective, plain[a].objective);
+
+    ASSERT_EQ(trace.curves.size(), db.size());
+    ASSERT_EQ(trace.rdp_curves.size(), db.size());
+    ASSERT_EQ(trace.choice.size(), db.size());
+    ASSERT_EQ(trace.loop.size(), db.size());
+    const auto total = [](const std::vector<std::size_t> &budgets) {
+        return std::accumulate(budgets.begin(), budgets.end(), std::size_t{0});
+    };
+    EXPECT_EQ(total(trace.equal_budgets), budget);
+    EXPECT_EQ(total(trace.rdp_budgets), budget);
+    EXPECT_EQ(total(trace.budgets), budget);
+    EXPECT_EQ(total(trace.final_budgets), budget);
+    for (std::size_t i = 0; i < db.size(); ++i) {
+        EXPECT_EQ(trace.curves[i].max_budget(), std::min(trace.caps[i], db.trajectory(i).size()));
+        EXPECT_EQ(trace.curves[i].method[trace.budgets[i] - 2], trace.choice[i]);
+        for (std::size_t k = 0; k < trace.curves[i].value.size(); ++k)
+            EXPECT_GE(trace.curves[i].value[k], trace.rdp_curves[i].value[k] - 1e-12);
+    }
+    const auto refine = traced.back();
+    EXPECT_EQ(trace.steps.back().stage, "BUDGET_LOOP_REFINE");
+    EXPECT_EQ(trace.steps.back().j_t, refine.objective);
+    ASSERT_TRUE(trace.steps.back().terms);
+    for (const auto &step : trace.steps)
+        EXPECT_GE(step.seconds, 0.0);
+    for (const auto &move : trace.moves) {
+        EXPECT_LT(move.trajectory, db.size());
+        EXPECT_GT(move.gain, 0.0);
+    }
 }
 
 // With 200 trajectories and k = 3 the kNN watch lists cover a small part of the database, so the

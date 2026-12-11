@@ -546,9 +546,10 @@ simplified.
   objective keeps a reference to it. Prints the pair counts and floors.
 - **Output:** a ready teacher. It can't be copied, since that would break the reference.
 
-### `Teacher::run(total_budget, arms)` — public, the main entry
+### `Teacher::run(total_budget, arms, trace = nullptr)` — public, the main entry
 
-- **Input:** the total point budget for this share, and the arm names to produce.
+- **Input:** the total point budget for this share, the arm names to produce, and an optional
+  `Trace*` to record curves, per-step objective/term breakdowns, and per-move recipe/budget deltas.
 - **Computation:**
   1. Rejects unknown arm names.
   2. `equal_budgets` = equal budgets per trajectory (the engine's size^α allocator with α = 0).
@@ -605,7 +606,7 @@ simplified.
 The loop described above. The constructor prepares every distinct candidate and builds the
 trackers; `run` updates them in place, so it runs once.
 
-### `refine_points(db, objective, caps, makers, kept, start_value, reused)` — internal
+### `refine_points(db, objective, caps, makers, kept, start_value, reused, trace)` — internal
 
 - **Why:** recipe selection fixes knots to one of five templates and budgets to the initial curve
   allocation; `refine_points` frees individual knots and rebalances per-trajectory budgets directly
@@ -639,6 +640,9 @@ trackers; `run` updates them in place, so it runs once.
   - Per budget share, after the regular algorithms, `teacher->run` produces the arms. Each goes
     through `pipeline::Scorer::score` (`scorer.cpp`): materialise, score on the held-out workloads,
     print, and export as `<ARM>_<share>pct`.
+  - With `export_results`, the run's `Trace` is written per share as `teacher_trajectories_`,
+    `teacher_curves_`, `teacher_steps_` and `teacher_moves_<share>pct.parquet`, and every dataset
+    gets `scores_<dataset>.parquet` (raw, floor and normalised value per test score).
 
 ## Tests
 

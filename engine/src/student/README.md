@@ -61,6 +61,19 @@ Knobs:
   error normalized by `max_tolerance_m`. It stays linear in the deviation: on pseudo split 1001,
   the teacher's ramped shape term cost about 0.04 J4 against the earlier linear mix.
 
+## In the pipeline and frontend export
+
+- `student.model`: one model scores `STUDENT_<share>pct` on the whole database in `pipeline`. Not
+  held out. With `export_results`, `pipeline` writes `student_trajectories_<share>pct.parquet`
+  (`held_out=false`) and copies `<model>.training.csv` and `<model>.heldout.csv` to
+  `student_training.csv` and `student_heldout.csv`.
+- `student_tool eval-full --export-dir <dir>` exports full-`D` workloads, held-out
+  `STUDENT_<share>pct` trajectories/results/scores, full-`D`
+  `student_trajectories_<share>pct.parquet` (`held_out=true`), and `student_training_half{0,1}.csv`
+  (plus `student_training.csv` if not already present).
+- `student_tool eval --export-dir <dir>` writes `student_heldout_<half>_<share>pct.parquet`, and
+  `student_tool export --export-dir <dir>` writes the per-half teacher trace.
+
 ## Evaluation rows (`student_tool eval`)
 
 | Row | Budgets | Points |
@@ -90,10 +103,11 @@ cd student
 ```
 
 Use a fresh `--root` after code changes: finished steps are skipped by marker files. Results go to
-`<root>/results_full.csv`, `<root>/results.csv`, and `<root>/results_pool.csv` (plus
-`results_full_range_robustness.csv` when `--range-robustness` is passed). `--config` points every
-step at another config; `--tool` at a pinned copy of `student_tool`, so the build can change while
-a run is going.
+`<root>/results_full.csv`, `<root>/results.csv`, `<root>/results_pool.csv`, and
+`<root>/timings.csv` (plus `results_full_range_robustness.csv` when `--range-robustness` is
+passed). `--export-dir <dir>` exports frontend Parquet workloads, traces, and held-out student
+results per seed. `--config` points every step at another config; `--tool` at a pinned copy of
+`student_tool`, so the build can change while a run is going.
 
 ## Files
 
