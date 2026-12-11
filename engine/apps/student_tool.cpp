@@ -11,6 +11,7 @@
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/evaluator/combined.hpp"
 #include "backend/engine/evaluator/evaluator.hpp"
+#include "backend/engine/evaluator/range_robustness.hpp"
 #include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/io/parquet_loader.hpp"
 #include "backend/engine/pipeline/config.hpp"
@@ -143,6 +144,7 @@ struct CliArgs {
     std::optional<std::filesystem::path> teacher_dir;
     std::optional<std::filesystem::path> csv_path;
     bool per_half_inputs = false;
+    bool range_robustness = false;
 };
 
 CliArgs parse_args(int argc, char **argv) {
@@ -177,6 +179,8 @@ CliArgs parse_args(int argc, char **argv) {
             args.csv_path = next_value();
         else if (flag == "--per-half-inputs")
             args.per_half_inputs = true;
+        else if (flag == "--range-robustness")
+            args.range_robustness = true;
         else
             throw std::invalid_argument("unknown flag: " + flag);
     }
@@ -365,12 +369,15 @@ struct EvalReporter {
     evaluator::ScoreTable floor_scores;
     std::vector<query::SimilarityWorkload> unseen_similarities;
     std::vector<double> unseen_floors;
+    std::optional<evaluator::RangeRobustnessSuites> rr_suites;
     std::optional<std::ofstream> csv_out;
     std::optional<std::ofstream> pool_out;
+    std::optional<std::ofstream> rr_out;
 
     EvalReporter(const core::TrajectoryDb &db_, const core::TrajectoryDb &pool_,
                  const pipeline::Config &config_, std::string split_label_, std::uint64_t seed_,
-                 const std::optional<std::filesystem::path> &csv_path, bool open_pool_csv)
+                 const std::optional<std::filesystem::path> &csv_path, bool open_pool_csv,
+                 bool range_robustness)
         : db(db_), config(config_), split_label(std::move(split_label_)), seed(seed_),
           test_workloads(db, pool_, config), test(test_workloads.view()) {
         const auto floor_db = core::materialize(db, core::endpoints_only(db));
@@ -383,6 +390,9 @@ struct EvalReporter {
             unseen_floors.push_back(
                 evaluator::evaluate_similarity(floor_db, unseen_similarities.back()).f1);
         }
+        if (range_robustness)
+            rr_suites = evaluator::build_range_robustness_suites(
+                db, floor_db, config.range, test.range, floor_scores.range_f1, seed);
         if (csv_path) {
             if (csv_path->has_parent_path())
                 std::filesystem::create_directories(csv_path->parent_path());
@@ -401,6 +411,15 @@ struct EvalReporter {
                 pool_path.replace_filename(csv_path->stem().string() + "_pool.csv");
                 pool_out.emplace(
                     open(pool_path, "split,seed,share_pct,pool_frac,teacher_in_pool\n"));
+            }
+            if (range_robustness) {
+                auto rr_path = *csv_path;
+                rr_path.replace_filename(csv_path->stem().string() + "_range_robustness.csv");
+                rr_out.emplace(open(
+                    rr_path, "split,seed,share,method,pt1k_f1,norm_pt1k,seg1k_f1,norm_seg1k,"
+                             "seg1k_rec,seg1k_prec,seg1k_fp,pt500_f1,norm_pt500,pt2k_f1,norm_pt2k,"
+                             "gauss1k_f1,norm_gauss1k,flr_pt1k,flr_seg1k,flr_pt500,flr_pt2k,"
+                             "flr_gauss1k\n"));
             }
         }
     }
@@ -434,6 +453,28 @@ struct EvalReporter {
                 seed, label, share * 100.0, norm.combined, norm.knn, norm.range, norm.where,
                 norm.similarity, unseen_similarity, ms);
             csv_out->flush();
+        }
+        if (rr_suites) {
+            const auto rr = evaluator::evaluate_range_robustness(simplified_db, *rr_suites,
+                                                                 raw_scores.range_f1);
+            std::cout << std::format(
+                "ROBUST | {:<20} | {:5.2f}% | pt1k {:6.4f} | seg1k {:6.4f} (fp {:4.2f}) | "
+                "pt500 {:6.4f} | pt2k {:6.4f} | gauss1k {:6.4f}\n",
+                label, share * 100.0, rr.norm_pt1k, rr.norm_seg1k, rr.seg1k.mean_fp, rr.norm_pt500,
+                rr.norm_pt2k, rr.norm_gauss1k);
+            std::cout.flush();
+            if (rr_out) {
+                *rr_out << std::format(
+                    "{},{},{},{},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.4f},"
+                    "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},{:.6f},"
+                    "{:.6f},{:.6f},{:.6f},{:.6f},{:.6f}\n",
+                    split_label, seed, share, label, rr.pt1k_f1, rr.norm_pt1k, rr.seg1k.f1,
+                    rr.norm_seg1k, rr.seg1k.recall, rr.seg1k.precision, rr.seg1k.mean_fp,
+                    rr.pt500_f1, rr.norm_pt500, rr.pt2k_f1, rr.norm_pt2k, rr.gauss1k_f1,
+                    rr.norm_gauss1k, rr_suites->flr_pt1k, rr_suites->flr_seg1k,
+                    rr_suites->flr_pt500, rr_suites->flr_pt2k, rr_suites->flr_gauss1k);
+                rr_out->flush();
+            }
         }
     }
 };
@@ -605,7 +646,8 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         throw std::invalid_argument("eval requires --model or --teacher-dir");
 
     auto t_workloads = std::chrono::steady_clock::now();
-    EvalReporter reporter(db, pool, config, split_data.label, seed, args.csv_path, true);
+    EvalReporter reporter(db, pool, config, split_data.label, seed, args.csv_path, true,
+                          args.range_robustness);
     const auto input_ctx =
         student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
     std::cerr << std::format("[eval] test workloads, floor and student inputs in {:.2f}s\n",
@@ -745,7 +787,8 @@ void run_eval_full(const core::TrajectoryDb &full_db, const core::TrajectoryDb &
     const auto db_h1 = core::subset(full_db, halves.half1);
 
     auto t_setup = std::chrono::steady_clock::now();
-    EvalReporter reporter(full_db, pool, config, split_data.label, seed, args.csv_path, false);
+    EvalReporter reporter(full_db, pool, config, split_data.label, seed, args.csv_path, false,
+                          args.range_robustness);
     const auto selector_shape = pipeline::student_selector_shape(config);
     student::StudentInputs input_h0, input_h1;
     double inputs_ms = 0.0;

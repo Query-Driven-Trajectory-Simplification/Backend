@@ -90,9 +90,10 @@ cd student
 ```
 
 Use a fresh `--root` after code changes: finished steps are skipped by marker files. Results go to
-`<root>/results_full.csv`, `<root>/results.csv`, and `<root>/results_pool.csv`. `--config` points
-every step at another config; `--tool` at a pinned copy of `student_tool`, so the build can change
-while a run is going.
+`<root>/results_full.csv`, `<root>/results.csv`, and `<root>/results_pool.csv` (plus
+`results_full_range_robustness.csv` when `--range-robustness` is passed). `--config` points every
+step at another config; `--tool` at a pinned copy of `student_tool`, so the build can change while
+a run is going.
 
 ## Files
 

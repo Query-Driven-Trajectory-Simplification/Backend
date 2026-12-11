@@ -34,6 +34,7 @@ add_library(engine
     src/evaluator/where.cpp
     src/query/range_query.cpp
     src/evaluator/range.cpp
+    src/evaluator/range_robustness.cpp
     src/query/similarity.cpp
     src/evaluator/similarity.cpp
     src/evaluator/combined.cpp

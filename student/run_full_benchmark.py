@@ -38,7 +38,9 @@ def once(marker: Path, step) -> None:
     marker.touch()
 
 
-def run_seed(seed: int, root: Path, pseudo: int | None, config: Path | None) -> None:
+def run_seed(
+    seed: int, root: Path, pseudo: int | None, config: Path | None, range_robustness: bool
+) -> None:
     seed_dir = root / ((f"p{pseudo}_" if pseudo else "") + f"seed_{seed}")
     common = ["--seed", seed] + (["--pseudo-split", pseudo] if pseudo else [])
     common += ["--config", config] if config else []
@@ -63,11 +65,13 @@ def run_seed(seed: int, root: Path, pseudo: int | None, config: Path | None) -> 
                              "--model", models[train_half],
                              "--teacher-dir", seed_dir / f"half{test_half}",
                              "--csv", root / "results.csv"))
+    full_extra = ["--range-robustness"] if range_robustness else []
     once(seed_dir / "eval_full.done",
          lambda: run_cpp("eval-full", *common,
                          "--model-half0", models[0],
                          "--model-half1", models[1],
-                         "--csv", root / "results_full.csv"))
+                         "--csv", root / "results_full.csv",
+                         *full_extra))
 
 
 def main() -> None:
@@ -78,12 +82,14 @@ def main() -> None:
     parser.add_argument("--pseudo-split", type=int, default=None)
     parser.add_argument("--config", type=Path, default=None, help="default: engine/configs/geolife.json")
     parser.add_argument("--tool", type=Path, default=STUDENT_TOOL, help="a pinned copy allows rebuilding meanwhile")
+    parser.add_argument("--range-robustness", action="store_true",
+                        help="also run seg1k/pt500/pt2k/gauss1k range robustness on eval-full")
     args = parser.parse_args()
     STUDENT_TOOL = args.tool.resolve()
 
     config = args.config.resolve() if args.config else None
     for seed in [int(value) for value in args.seeds.split(",")]:
-        run_seed(seed, args.root.resolve(), args.pseudo_split, config)
+        run_seed(seed, args.root.resolve(), args.pseudo_split, config, args.range_robustness)
 
 
 if __name__ == "__main__":
