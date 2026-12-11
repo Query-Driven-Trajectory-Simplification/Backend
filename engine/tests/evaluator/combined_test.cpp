@@ -15,9 +15,9 @@ evaluator::ScoreTable all_scores(double value) {
     scores.knn.recall_at_k = value;
     scores.range_recall = value;
     scores.range_f1 = value;
-    scores.where_at.within_radius = value;
-    scores.where_at.average_hit = value;
-    scores.join.f1 = value;
+    scores.where.within_radius = value;
+    scores.where.average_hit = value;
+    scores.similarity.f1 = value;
     return scores;
 }
 
@@ -48,22 +48,22 @@ TEST(NormalizeScores, FloorScoresZeroAndPerfectScoresOne) {
     EXPECT_DOUBLE_EQ(evaluator::normalize_scores(all_scores(1.0), floor).combined, 1.0);
 }
 
-TEST(NormalizeScores, AveragesTheJoinOverItsThresholds) {
+TEST(NormalizeScores, AveragesTheSimilarityOverItsThresholds) {
     auto floor = all_scores(0.0);
     auto scores = all_scores(0.0);
-    floor.join.f1 = 0.5;
-    scores.join.f1 = 1.0;
-    floor.join_grid.resize(2);
-    scores.join_grid.resize(2);
-    floor.join_grid[0].f1 = 0.0;
-    scores.join_grid[0].f1 = 0.5;
-    floor.join_grid[1].f1 = 0.2;
-    scores.join_grid[1].f1 = 0.2;
+    floor.similarity.f1 = 0.5;
+    scores.similarity.f1 = 1.0;
+    floor.similarity_grid.resize(2);
+    scores.similarity_grid.resize(2);
+    floor.similarity_grid[0].f1 = 0.0;
+    scores.similarity_grid[0].f1 = 0.5;
+    floor.similarity_grid[1].f1 = 0.2;
+    scores.similarity_grid[1].f1 = 0.2;
     const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_DOUBLE_EQ(normalized.join_f1, 1.0); // the main threshold alone
-    EXPECT_DOUBLE_EQ(normalized.join, (1.0 + 0.5 + 0.0) / 3.0);
-    EXPECT_DOUBLE_EQ(normalized.combined, normalized.join / 4.0);
-    floor.join_grid.pop_back();
+    EXPECT_DOUBLE_EQ(normalized.similarity_f1, 1.0); // the main threshold alone
+    EXPECT_DOUBLE_EQ(normalized.similarity, (1.0 + 0.5 + 0.0) / 3.0);
+    EXPECT_DOUBLE_EQ(normalized.combined, normalized.similarity / 4.0);
+    floor.similarity_grid.pop_back();
     EXPECT_THROW(evaluator::normalize_scores(scores, floor), std::invalid_argument);
 }
 
@@ -76,8 +76,8 @@ TEST(NormalizeScores, WeighsQueryTypesEquallyNotScores) {
     EXPECT_DOUBLE_EQ(normalized.knn_recall_at_k, 1.0);
     EXPECT_DOUBLE_EQ(normalized.knn, 1.0);
     EXPECT_DOUBLE_EQ(normalized.range, 1.0);
-    EXPECT_DOUBLE_EQ(normalized.where_at, 0.0);
-    EXPECT_DOUBLE_EQ(normalized.join, 0.0);
+    EXPECT_DOUBLE_EQ(normalized.where, 0.0);
+    EXPECT_DOUBLE_EQ(normalized.similarity, 0.0);
     // (1 + 1 + 0 + 0) / 4; diagnostics do not contribute.
     EXPECT_DOUBLE_EQ(normalized.combined, 0.5);
 }
@@ -85,12 +85,12 @@ TEST(NormalizeScores, WeighsQueryTypesEquallyNotScores) {
 TEST(NormalizeScores, SkipsMissingQueryTypes) {
     auto floor = all_scores(0.5);
     auto scores = all_scores(0.75);
-    floor.join.f1 = missing;
-    scores.join.f1 = missing;
-    scores.where_at.average_hit = missing;
+    floor.similarity.f1 = missing;
+    scores.similarity.f1 = missing;
+    scores.where.average_hit = missing;
     const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_TRUE(std::isnan(normalized.join));
-    EXPECT_TRUE(std::isnan(normalized.where_at));
+    EXPECT_TRUE(std::isnan(normalized.similarity));
+    EXPECT_TRUE(std::isnan(normalized.where));
     EXPECT_DOUBLE_EQ(normalized.combined, 0.5);
 }
 
@@ -104,28 +104,28 @@ TEST(NormalizeScores, DiagnosticsNeverChangePrimaryScores) {
     const auto floor = all_scores(0.0);
     auto scores = all_scores(0.5);
     scores.range_recall = 0.0;
-    scores.where_at.within_radius = 1.0;
-    scores.join.micro_f1 = 0.0;
+    scores.where.within_radius = 1.0;
+    scores.similarity.micro_f1 = 0.0;
     const auto normalized = evaluator::normalize_scores(scores, floor);
     EXPECT_DOUBLE_EQ(normalized.combined, 0.5);
     EXPECT_DOUBLE_EQ(normalized.range_recall, 0.0);
-    EXPECT_DOUBLE_EQ(normalized.where_at_within_radius, 1.0);
+    EXPECT_DOUBLE_EQ(normalized.where_within_radius, 1.0);
     scores.knn.recall_at_k = missing;
     scores.range_f1 = missing;
-    scores.where_at.average_hit = missing;
-    scores.join.f1 = missing;
+    scores.where.average_hit = missing;
+    scores.similarity.f1 = missing;
     EXPECT_TRUE(std::isnan(evaluator::normalize_scores(scores, floor).combined));
 }
 
-TEST(NormalizeScores, WhereAtUsesAverageHitAndItsOwnEndpointFloor) {
+TEST(NormalizeScores, WhereUsesAverageHitAndItsOwnEndpointFloor) {
     auto floor = all_scores(0.0);
     auto scores = all_scores(0.0);
-    floor.where_at.within_radius = 0.2;
-    scores.where_at.within_radius = 0.6;
-    floor.where_at.average_hit = 0.4;
-    scores.where_at.average_hit = 1.0;
+    floor.where.within_radius = 0.2;
+    scores.where.within_radius = 0.6;
+    floor.where.average_hit = 0.4;
+    scores.where.average_hit = 1.0;
     const auto normalized = evaluator::normalize_scores(scores, floor);
-    EXPECT_DOUBLE_EQ(normalized.where_at, 1.0);
-    EXPECT_DOUBLE_EQ(normalized.where_at_within_radius, 0.5);
+    EXPECT_DOUBLE_EQ(normalized.where, 1.0);
+    EXPECT_DOUBLE_EQ(normalized.where_within_radius, 0.5);
     EXPECT_DOUBLE_EQ(normalized.combined, 0.25);
 }

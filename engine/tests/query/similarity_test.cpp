@@ -13,9 +13,9 @@
 
 #include "backend/engine/core/simplification.hpp"
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/evaluator/join.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/query/similarity.hpp"
 #include "backend/engine/selection/selector.hpp"
 
 namespace {
@@ -80,7 +80,7 @@ double frechet(const core::TrajectoryView &a, const core::TrajectoryView &b) {
 
 } // namespace
 
-TEST(Join, FrechetHelpersMatchBruteForce) {
+TEST(Similarity, FrechetHelpersMatchBruteForce) {
     std::mt19937_64 rng(5);
     const auto db = make_db(random_tracks(rng, 60));
     for (std::size_t a = 0; a < db.size(); a += 7) {
@@ -94,7 +94,7 @@ TEST(Join, FrechetHelpersMatchBruteForce) {
     }
 }
 
-TEST(Join, MatchesBruteForce) {
+TEST(Similarity, MatchesBruteForce) {
     std::mt19937_64 rng(11);
     const auto db = make_db(random_tracks(rng, 200));
     const auto queries = make_db(random_tracks(rng, 20));
@@ -105,72 +105,74 @@ TEST(Join, MatchesBruteForce) {
                 if (query::continuous_frechet_within(queries.trajectory(q), db.trajectory(i), eps))
                     expected.push_back(i);
             }
-            EXPECT_EQ(query::join(db, queries.trajectory(q), eps), expected)
+            EXPECT_EQ(query::similarity(db, queries.trajectory(q), eps), expected)
                 << "query " << q << ", eps " << eps;
         }
     }
 }
 
-TEST(Join, WorkloadStoresTheJoinOnTheOriginalData) {
+TEST(Similarity, WorkloadStoresTheSimilarityOnTheOriginalData) {
     std::mt19937_64 rng(13);
     const auto db = make_db(random_tracks(rng, 150));
     const auto pool = make_db(random_tracks(rng, 30));
     const auto workload =
-        query::generate_join_queries(db, pool, {.query_count = 0, .eps_m = 300.0});
+        query::generate_similarity_queries(db, pool, {.query_count = 0, .eps_m = 300.0});
     ASSERT_EQ(workload.entries.size(), pool.size());
     std::size_t pairs = 0;
     for (const auto &entry : workload.entries) {
         const auto query = workload.queries.trajectory(entry.query_index);
-        EXPECT_EQ(entry.reference, query::join(db, query, workload.eps_m));
+        EXPECT_EQ(entry.reference, query::similarity(db, query, workload.eps_m));
         EXPECT_TRUE(std::ranges::includes(entry.candidates, entry.reference));
         pairs += entry.reference.size();
     }
     EXPECT_GT(pairs, 0u);
 }
 
-TEST(Join, FixedEpsIsUsedAsGiven) {
+TEST(Similarity, FixedEpsIsUsedAsGiven) {
     std::mt19937_64 rng(17);
     const auto db = make_db(random_tracks(rng, 50));
     const auto pool = make_db(random_tracks(rng, 10));
     const auto workload =
-        query::generate_join_queries(db, pool, {.query_count = 4, .eps_m = 400.0});
+        query::generate_similarity_queries(db, pool, {.query_count = 4, .eps_m = 400.0});
     EXPECT_EQ(workload.entries.size(), 4u);
     EXPECT_DOUBLE_EQ(workload.eps_m, 400.0);
 }
 
-TEST(Join, RejectsInvalidConfig) {
+TEST(Similarity, RejectsInvalidConfig) {
     const auto db = make_db({{{39.9, 116.3}, {39.91, 116.3}}});
-    EXPECT_THROW(query::generate_join_queries(db, db, {.eps_m = -1.0}), std::invalid_argument);
-    EXPECT_THROW(query::generate_join_queries(db, db, {.eps_m = 0.0}), std::invalid_argument);
+    EXPECT_THROW(query::generate_similarity_queries(db, db, {.eps_m = -1.0}),
+                 std::invalid_argument);
+    EXPECT_THROW(query::generate_similarity_queries(db, db, {.eps_m = 0.0}), std::invalid_argument);
 }
 
-TEST(JoinEvaluator, UnsimplifiedDatabaseScoresPerfectly) {
+TEST(SimilarityEvaluator, UnsimplifiedDatabaseScoresPerfectly) {
     std::mt19937_64 rng(19);
     const auto db = make_db(random_tracks(rng, 120));
     const auto pool = make_db(random_tracks(rng, 25));
-    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0});
-    const auto scores = evaluator::evaluate_join(db, workload);
+    const auto workload = query::generate_similarity_queries(db, pool, {.query_count = 0});
+    const auto scores = evaluator::evaluate_similarity(db, workload);
     EXPECT_DOUBLE_EQ(scores.f1, 1.0);
     EXPECT_DOUBLE_EQ(scores.precision, 1.0);
     EXPECT_DOUBLE_EQ(scores.recall, 1.0);
     EXPECT_EQ(scores.query_count, pool.size());
 }
 
-TEST(JoinEvaluator, SimplifiedScoresMatchBruteForceJoin) {
+TEST(SimilarityEvaluator, SimplifiedScoresMatchBruteForceSimilarity) {
     std::mt19937_64 rng(23);
     const auto db = make_db(random_tracks(rng, 150));
     const auto pool = make_db(random_tracks(rng, 20));
-    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0});
+    const auto workload = query::generate_similarity_queries(db, pool, {.query_count = 0});
     const std::vector<std::size_t> budgets(db.size(), 3);
     const auto compressed = core::materialize(
         db, selection::simplify_database(db, selection::AlgorithmType::SED, budgets));
 
-    // F1 per query against a join run on the whole simplified database, averaged by hand
+    // F1 per query against a similarity query run on the whole simplified database, averaged by
+    // hand
     double f1_sum = 0.0;
     std::size_t counted = 0;
     for (const auto &entry : workload.entries) {
-        const auto found =
-            query::join(compressed, workload.queries.trajectory(entry.query_index), workload.eps_m);
+        const auto found = query::similarity(
+            compressed, workload.queries.trajectory(entry.query_index), workload.eps_m);
         std::vector<std::size_t> hits;
         std::ranges::set_intersection(entry.reference, found, std::back_inserter(hits));
         if (found.empty() && entry.reference.empty())
@@ -179,28 +181,28 @@ TEST(JoinEvaluator, SimplifiedScoresMatchBruteForceJoin) {
                   static_cast<double>(found.size() + entry.reference.size());
         ++counted;
     }
-    const auto scores = evaluator::evaluate_join(compressed, workload);
+    const auto scores = evaluator::evaluate_similarity(compressed, workload);
     ASSERT_GT(counted, 0u);
     EXPECT_NEAR(scores.f1, f1_sum / static_cast<double>(counted), 1e-12);
     EXPECT_LT(scores.f1, 1.0);
 }
 
-TEST(JoinEvaluator, FilteredHeldOutWorkloadIsScoredPerEntry) {
+TEST(SimilarityEvaluator, FilteredHeldOutWorkloadIsScoredPerEntry) {
     std::mt19937_64 rng(29);
     const auto db = make_db(random_tracks(rng, 60));
     const auto pool = make_db(random_tracks(rng, 6));
-    auto workload = query::generate_join_queries(db, pool, {.query_count = 0});
+    auto workload = query::generate_similarity_queries(db, pool, {.query_count = 0});
     const std::vector<std::size_t> budgets(db.size(), 3);
     const auto compressed = core::materialize(
         db, selection::simplify_database(db, selection::AlgorithmType::SED, budgets));
-    const auto full = evaluator::evaluate_join(compressed, workload);
+    const auto full = evaluator::evaluate_similarity(compressed, workload);
     // Keep only the last query, whose index is past the size of the filtered workload
     workload.entries.erase(workload.entries.begin(), workload.entries.end() - 1);
-    const auto kept = evaluator::evaluate_join(compressed, workload);
+    const auto kept = evaluator::evaluate_similarity(compressed, workload);
     EXPECT_EQ(kept.query_count, 1u);
     const auto &entry = workload.entries.front();
-    const auto found =
-        query::join(compressed, workload.queries.trajectory(entry.query_index), workload.eps_m);
+    const auto found = query::similarity(compressed, workload.queries.trajectory(entry.query_index),
+                                         workload.eps_m);
     std::vector<std::size_t> hits;
     std::ranges::set_intersection(entry.reference, found, std::back_inserter(hits));
     if (!found.empty() || !entry.reference.empty())
@@ -209,20 +211,20 @@ TEST(JoinEvaluator, FilteredHeldOutWorkloadIsScoredPerEntry) {
     EXPECT_EQ(full.query_count, pool.size());
 }
 
-TEST(JoinEvaluator, EmptyWorkloadIsNaN) {
+TEST(SimilarityEvaluator, EmptyWorkloadIsNaN) {
     const auto db = make_db({{{39.9, 116.3}, {39.91, 116.3}}});
-    const query::JoinWorkload workload{core::subset(db, {}), {}, 100.0};
-    const auto scores = evaluator::evaluate_join(db, workload);
+    const query::SimilarityWorkload workload{core::subset(db, {}), {}, 100.0};
+    const auto scores = evaluator::evaluate_similarity(db, workload);
     EXPECT_TRUE(std::isnan(scores.f1));
     EXPECT_EQ(scores.query_count, 0u);
 }
 
-TEST(JoinEvaluator, RunJoinReturnsMatchedPairsAsIds) {
+TEST(SimilarityEvaluator, RunSimilarityReturnsMatchedPairsAsIds) {
     std::mt19937_64 rng(31);
     const auto db = make_db(random_tracks(rng, 80));
     const auto pool = make_db(random_tracks(rng, 20));
-    const auto workload = query::generate_join_queries(db, pool, {.query_count = 0});
-    const auto evaluation = evaluator::run_join(db, workload);
+    const auto workload = query::generate_similarity_queries(db, pool, {.query_count = 0});
+    const auto evaluation = evaluator::run_similarity(db, workload);
     EXPECT_EQ(evaluation.pairs.size(), evaluation.scores.predicted_pairs);
 
     std::vector<std::pair<std::int32_t, std::int32_t>> expected, found;

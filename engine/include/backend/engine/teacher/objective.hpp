@@ -65,18 +65,18 @@ DeviationProfile simplification_profile(const core::TrajectoryView &original,
                                         std::span<const double> arc, double min_shape_m,
                                         double max_shape_m);
 
-inline constexpr std::size_t kTermCount = 6; // kNN, range, where-at, join, shape, margin
+inline constexpr std::size_t kTermCount = 6; // kNN, range, where, similarity, shape, margin
 using TermWeights = std::array<double, kTermCount>;
 
 struct ObjectiveConfig {
-    double min_tolerance_m = 25.0; // where-at ramp, as in the evaluator
+    double min_tolerance_m = 25.0; // where ramp, as in the evaluator
     double max_tolerance_m = 500.0;
     double min_shape_m = 25.0; // shape ramp on each trajectory's deviation bound
     double max_shape_m = 500.0;
     TermWeights term_weights{1.0, 1.0, 1.0, 1.0, 0.0, 0.0};
 };
 
-// 1 up to min, 0 from max, linear between: the where-at and shape scores
+// 1 up to min, 0 from max, linear between: the where and shape scores
 inline double ramp(double value, double min, double max) {
     return std::clamp((max - value) / (max - min), 0.0, 1.0);
 }
@@ -84,43 +84,43 @@ inline double ramp(double value, double min, double max) {
 // Throws std::invalid_argument unless finite, not negative and not all zero. Returns their sum
 double check_term_weights(const TermWeights &weights);
 
-struct JoinLink {
+struct SimilarityLink {
     std::uint32_t other;
     std::uint32_t pair; // index into the objective's pair list
     bool positive;
-    std::uint8_t term = 0; // join term the pair belongs to
+    std::uint8_t term = 0; // similarity term the pair belongs to
 };
 
 // J_T: weighted mean of normalised terms on the teacher's workloads, (metric - floor) / (1 - floor)
 // with floor = endpoints only, like J4. Queries are original, as in the held-out test.
-//   kNN       recall@k of the database kNN queries ranked on the compressed database. Value curves
-//             use a per-trajectory check instead: original neighbour within the query's cutoff
-//   range     macro F1 over nonempty reference boxes, like J4
-//   where-at  average-hit ramp over i's probes
-//   join      held-out macro F1 per threshold: each trajectory queries its partners as original
-//             against their compressed versions; each threshold normalised by its own floor, then
-//             averaged: J4's join grid mean
-//   shape     query-free: mean over trajectories of 0.5 * (max_m ramp + arc-length mean ramp) on
-//             DeviationProfile, a prior for queries the workloads do not contain. Off unless
-//             weighted
-//   margin    query-free per hit: for each ranked kNN neighbour / outsider, 0.5 * (survive(max_m) +
-//             survive(rms_m)) against its boundary gap; for each join threshold boundary, pure
-//             L_inf survive(max_m). Needs workloads.ranked (add_ranked_neighbours). Off unless
-//             weighted
-// Where-at, shape, margin and the per-trajectory kNN add up over trajectories. Range, join and kNN
-// are tracked under one-at-a-time changes by RangeState, JoinState and KnnState
-class JoinState;
+//   kNN        recall@k of the database kNN queries ranked on the compressed database. Value curves
+//              use a per-trajectory check instead: original neighbour within the query's cutoff
+//   range      macro F1 over nonempty reference boxes, like J4
+//   where      average-hit ramp over i's probes
+//   similarity held-out macro F1 per threshold: each trajectory queries its partners as original
+//              against their compressed versions; each threshold normalised by its own floor, then
+//              averaged: J4's similarity grid mean
+//   shape      query-free: mean over trajectories of 0.5 * (max_m ramp + arc-length mean ramp) on
+//              DeviationProfile, a prior for queries the workloads do not contain. Off unless
+//              weighted
+//   margin     query-free per hit: for each ranked kNN neighbour / outsider, 0.5 * (survive(max_m)
+//              + survive(rms_m)) against its boundary gap; for each similarity threshold boundary,
+//              pure L_inf survive(max_m). Needs workloads.ranked (add_ranked_neighbours). Off
+//              unless weighted
+// Where, shape, margin and the per-trajectory kNN add up over trajectories. Range, similarity and
+// kNN are tracked under one-at-a-time changes by RangeState, SimilarityState and KnnState
+class SimilarityState;
 
 class Objective {
   public:
-    enum Term : std::size_t { Knn, Range, WhereAt, Join, Shape, Margin, TermCount };
+    enum Term : std::size_t { Knn, Range, Where, Similarity, Shape, Margin, TermCount };
     using Terms = std::array<double, TermCount>;
 
     // Keeps references to db and workloads
     Objective(const core::TrajectoryDb &db, const TeacherWorkloads &workloads,
               const ObjectiveConfig &config = {});
 
-    // i's scaled where-at, shape and margin, 0 with endpoints only
+    // i's scaled where, shape and margin, 0 with endpoints only
     double separable(std::size_t i, std::span<const std::size_t> kept) const;
     double separable(std::size_t i, const core::TrajectoryView &candidate) const;
     double separable(std::size_t i, const core::TrajectoryView &candidate,
@@ -129,13 +129,13 @@ class Objective {
     double shape_margin(std::size_t i, const DeviationProfile &profile) const;
 
     // Approximate score of i alone: separable, per-trajectory kNN, marginal range F1 against fixed
-    // partners (empty = original), and partner-slot join marginal when join_state is given.
-    // Exact above beat, otherwise some value below beat
+    // partners (empty = original), and partner-slot similarity marginal when similarity_state is
+    // given. Exact above beat, otherwise some value below beat
     double independent_value(std::size_t i, const core::TrajectoryView &candidate,
                              std::span<const core::TrajectoryView> partners,
                              double beat = -std::numeric_limits<double>::infinity(),
                              std::span<const double> range_weights = {},
-                             const JoinState *join_state = nullptr) const;
+                             const SimilarityState *similarity_state = nullptr) const;
 
     // A bound followed by scoring without recomputing. Borrows the candidate's coordinates
     struct IndependentScore {
@@ -146,13 +146,13 @@ class Objective {
         std::size_t trajectory = 0;
         core::TrajectoryView candidate{};
         Terms terms{};
-        double join = 0.0;
+        double similarity = 0.0;
         double deviation = 0.0; // simplification_bound of the candidate
     };
     IndependentScore prepare_independent(std::size_t i, const core::TrajectoryView &candidate,
                                          std::span<const core::TrajectoryView> partners,
                                          std::span<const double> range_weights = {},
-                                         const JoinState *join_state = nullptr) const;
+                                         const SimilarityState *similarity_state = nullptr) const;
     double independent_value(const IndependentScore &score,
                              double beat = -std::numeric_limits<double>::infinity()) const;
 
@@ -170,15 +170,15 @@ class Objective {
     double knn_recall(const core::TrajectoryDb &compressed) const;
     double scale(Term m) const { return m_scale[m]; }
 
-    std::span<const JoinLink> links(std::size_t i) const { return m_links[i]; }
+    std::span<const SimilarityLink> links(std::size_t i) const { return m_links[i]; }
     std::size_t pair_count() const { return m_pair_count; }
     std::size_t positive_count() const { return m_positive_count; }
     std::size_t slot(std::size_t t, std::size_t term) const { return t + term * m_db.size(); }
     std::size_t slots() const { return m_truth.size(); }
-    std::size_t join_terms() const { return m_eps.size(); }
-    double join_floor(std::size_t term) const { return m_join_floor[term]; }
-    // The join metric from each term's macro F1
-    double join_value(std::span<const double> f1s) const;
+    std::size_t similarity_terms() const { return m_eps.size(); }
+    double similarity_floor(std::size_t term) const { return m_similarity_floor[term]; }
+    // The similarity metric from each term's macro F1
+    double similarity_value(std::span<const double> f1s) const;
     std::size_t truth(std::size_t slot) const { return m_truth[slot]; }
 
     struct RangeMembership {
@@ -196,9 +196,9 @@ class Objective {
     const TeacherWorkloads &workloads() const { return m_workloads; }
     const ObjectiveConfig &config() const { return m_config; }
     std::span<const RangeMembership> boxes(std::size_t i) const { return m_range[i]; }
-    // Where-at probes for trajectory i, sorted by timestamp t
+    // Where probes for trajectory i, sorted by timestamp t
     std::span<const Probe> probes(std::size_t i) const { return m_sorted_probes[i]; }
-    double where_at_weight() const { return m_where_at_weight; }
+    double where_weight() const { return m_where_weight; }
     // Cumulative arc lengths along original trajectory i (size == trajectory.size())
     std::span<const double> arc(std::size_t i) const { return m_arc[i]; }
 
@@ -209,8 +209,8 @@ class Objective {
     bool original_within(std::size_t j, const core::TrajectoryView &candidate, double radius) const;
     // match(original of link.other, candidate), skipping the test when the originals' distance
     // bracket and the candidate's own error already decide it. own_error < 0: not yet computed
-    bool held_out_match(std::size_t i, const JoinLink &link, const core::TrajectoryView &candidate,
-                        double &own_error) const;
+    bool held_out_match(std::size_t i, const SimilarityLink &link,
+                        const core::TrajectoryView &candidate, double &own_error) const;
 
   private:
     struct KnnMembership {
@@ -231,8 +231,8 @@ class Objective {
                         const DeviationProfile *provided_profile = nullptr) const;
     void fill_shape_margin(std::size_t i, const DeviationProfile &profile, Terms &terms) const;
     double independent_sum(const IndependentScore &score, double knn) const;
-    double join_metric(std::span<const core::TrajectoryView> state) const;
-    std::vector<double> join_f1s(std::span<const core::TrajectoryView> state) const;
+    double similarity_metric(std::span<const core::TrajectoryView> state) const;
+    std::vector<double> similarity_f1s(std::span<const core::TrajectoryView> state) const;
 
     const core::TrajectoryDb &m_db;
     const TeacherWorkloads &m_workloads;
@@ -243,24 +243,24 @@ class Objective {
     double m_knn_weight = 0;                               // 1 / (k * valid queries)
     std::vector<std::vector<RangeMembership>> m_range;
     std::size_t m_scored_boxes = 0;                  // boxes with a nonempty reference
-    std::vector<std::vector<Probe>> m_sorted_probes; // where-at probes per trajectory, sorted by t
-    double m_where_at_weight = 0;                    // 1 / trajectories with probes
+    std::vector<std::vector<Probe>> m_sorted_probes; // where probes per trajectory, sorted by t
+    double m_where_weight = 0;                       // 1 / trajectories with probes
     double m_shape_weight = 0;                       // 1 / trajectories
     std::vector<std::vector<double>> m_margins;      // per trajectory, one per kNN membership
     double m_margin_weight = 0;                      // 1 / kNN margin memberships
     std::vector<std::vector<double>>
-        m_join_margins;              // per trajectory, ranked neighbours within 2*eps
-    double m_join_margin_weight = 0; // 1 / join margin memberships
+        m_similarity_margins;              // per trajectory, ranked neighbours within 2*eps
+    double m_similarity_margin_weight = 0; // 1 / similarity margin memberships
 
     // Per pair, a bracket on the originals' continuous distance; 0, infinity if unknown
     std::vector<double> m_pair_lower, m_pair_upper;
-    std::vector<double> m_eps; // threshold of each join term
+    std::vector<double> m_eps; // threshold of each similarity term
     std::size_t m_pair_count = 0;
     std::size_t m_positive_count = 0;
-    std::vector<std::vector<JoinLink>> m_links; // per trajectory
-    std::vector<std::size_t> m_truth;           // positives per slot
-    std::vector<double> m_join_floor;           // per join term, macro F1 with endpoints only
-    std::vector<double> m_join_weight;          // per join term, 1 / (terms * (1 - floor))
+    std::vector<std::vector<SimilarityLink>> m_links; // per trajectory
+    std::vector<std::size_t> m_truth;                 // positives per slot
+    std::vector<double> m_similarity_floor;  // per similarity term, macro F1 with endpoints only
+    std::vector<double> m_similarity_weight; // per similarity term, 1 / (terms * (1 - floor))
 
     // Brackets and deviation bounds decide tests, coarse copies screen the rest
     std::vector<PreparedTrajectory> m_coarse; // per trajectory, RDP to about kCoarseM
@@ -309,11 +309,12 @@ class RangeState {
     double m_sum = 0.0;
 };
 
-// The exact held-out join metric under one-at-a-time changes. A pair has one outcome per direction,
-// each found by its original query; changing i only rescores the directions with i compressed
-class JoinState {
+// The exact held-out similarity metric under one-at-a-time changes. A pair has one outcome per
+// direction, each found by its original query; changing i only rescores the directions with i
+// compressed
+class SimilarityState {
   public:
-    JoinState(const Objective &objective, std::span<const core::TrajectoryView> state);
+    SimilarityState(const Objective &objective, std::span<const core::TrajectoryView> state);
 
     struct Proposal {
         std::size_t trajectory;
@@ -323,7 +324,7 @@ class JoinState {
 
     // Valid until the next apply()
     Proposal propose(std::size_t i, const core::TrajectoryView &candidate) const;
-    // Exact join J_T change from replacing i with candidate, without building a Proposal.
+    // Exact similarity J_T change from replacing i with candidate, without building a Proposal.
     // own_error < 0: computed on demand and cached in own_error.
     double gain(std::size_t i, const core::TrajectoryView &candidate, double &own_error) const;
     // Outcomes of i's links with i as candidate, in links(i) order. They do not depend on the state
@@ -333,27 +334,27 @@ class JoinState {
     Proposal propose(std::size_t i, std::vector<char> matched) const;
     void apply(const Proposal &proposal);
 
-    double metric() const; // as Objective's join metric
+    double metric() const; // as Objective's similarity metric
 
   private:
     bool counted(std::size_t qslot, std::size_t found) const;
     double f1(std::size_t qslot, std::size_t hits, std::size_t found) const;
     template <typename MatchedAt> double gain_from(std::size_t i, MatchedAt &&matched_at) const;
-    void update_slot(const JoinLink &link, long delta, std::span<double> sum,
+    void update_slot(const SimilarityLink &link, long delta, std::span<double> sum,
                      std::span<long> n_counted) const;
     // The query's slot index: link.other queries i
-    std::size_t query_slot(const JoinLink &link) const {
+    std::size_t query_slot(const SimilarityLink &link) const {
         return m_objective.slot(link.other, link.term);
     }
     // Where the outcome of i's link is stored: the direction with i compressed
-    std::size_t pair_slot(std::size_t i, const JoinLink &link) const {
+    std::size_t pair_slot(std::size_t i, const SimilarityLink &link) const {
         return 2 * std::size_t{link.pair} + (i > link.other);
     }
 
     const Objective &m_objective;
     std::vector<char> m_matched; // per pair and direction
     std::vector<std::size_t> m_hits, m_found;
-    std::vector<double> m_sum; // per join term, sum of F1 over counted slots
+    std::vector<double> m_sum; // per similarity term, sum of F1 over counted slots
     std::vector<long> m_counted;
 };
 

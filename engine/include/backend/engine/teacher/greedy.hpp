@@ -10,7 +10,7 @@
 namespace teacher {
 
 // BKH's workload-driven selector: from the endpoints, repeatedly keep the point that raises
-// range F1 (other trajectories original) and i's where-at term most, then take the rest from
+// range F1 (other trajectories original) and i's where term most, then take the rest from
 // fill, skipping kept points
 class Greedy {
   public:
@@ -23,13 +23,14 @@ class Greedy {
     std::vector<std::size_t> sequence(std::size_t limit, std::span<const std::size_t> fill) const;
 
     // Adaptive joint greedy sequence: at each step picks the point maximizing exact
-    // Range + Where-At + Shape (max + arc) + Margin (kNN + Join) across Range+WA and segment splits
+    // Range + Where + Shape (max + arc) + Margin (kNN + Similarity) across Range+Where and segment
+    // splits
     std::vector<std::size_t> joint_sequence(std::size_t limit,
                                             std::span<const std::size_t> fill) const;
 
-    // Non-nested knot-shift neighbours of a sorted kept set (Range+WA, simultaneous red-black, and
-    // Fréchet peak/midpoint shifts), preserving budget and endpoints. range_weights: live marginal
-    // F1 per box in boxes(i) order
+    // Non-nested knot-shift neighbours of a sorted kept set (Range+Where, simultaneous red-black,
+    // and Fréchet peak/midpoint shifts), preserving budget and endpoints. range_weights: live
+    // marginal F1 per box in boxes(i) order
     std::vector<std::vector<std::size_t>> refine_candidates(std::span<const std::size_t> kept,
                                                             std::span<const double> range_weights,
                                                             double range_scale) const;
@@ -92,7 +93,7 @@ class Greedy {
     std::vector<std::uint32_t> m_box_run_offsets; // runs of each of i's boxes, CSR
     std::vector<Run> m_box_runs;
     std::vector<double> m_box_weight;           // scaled J_T weight of each box
-    std::span<const Objective::Probe> m_probes; // i's where-at probes, sorted by time
+    std::span<const Objective::Probe> m_probes; // i's where probes, sorted by time
     double m_probe_weight = 0;                  // scaled J_T weight of each probe
     double m_min_tolerance = 0, m_max_tolerance = 0;
     double m_min_shape = 0, m_max_shape = 0;

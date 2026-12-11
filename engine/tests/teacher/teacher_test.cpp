@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -30,7 +31,7 @@
 
 namespace {
 
-// Nearby random walks in local metres, one point per second, so that some pairs join
+// Nearby random walks in local metres, one point per second, so that some pairs match
 core::TrajectoryDb random_db(std::uint64_t seed, std::size_t count, std::size_t length) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> start(-200.0, 200.0);
@@ -58,14 +59,14 @@ core::TrajectoryDb random_db(std::uint64_t seed, std::size_t count, std::size_t 
 teacher::WorkloadConfig small_config() {
     teacher::WorkloadConfig config;
     config.k = 3;
-    config.join_eps_m = 150.0;
+    config.similarity_eps_m = 150.0;
     config.range = {.query_count = 60,
                     .box_size_m = 100.0,
                     .window_seconds = 604800,
                     .min_results = 1,
                     .full_accept_at = 1,
                     .attempts_per_query = 1000};
-    config.where_at = {.probes_per_trajectory = 8, .max_gap_seconds = 60.0};
+    config.where = {.probes_per_trajectory = 8, .max_gap_seconds = 60.0};
     return config;
 }
 
@@ -212,7 +213,7 @@ TEST_F(TeacherTest, CacheForOtherSettingsIsRebuilt) {
     }
 }
 
-TEST_F(TeacherTest, ObjectiveIsZeroAtTheFloorAndTracksJoinExactly) {
+TEST_F(TeacherTest, ObjectiveIsZeroAtTheFloorAndTracksSimilarityExactly) {
     const auto db = random_db(2, 24, 20);
     const auto workloads = teacher::load_or_build_workloads(db, small_config(), 9, m_dir);
     {
@@ -223,12 +224,12 @@ TEST_F(TeacherTest, ObjectiveIsZeroAtTheFloorAndTracksJoinExactly) {
         EXPECT_NEAR(objective.total(floor), 0.0, 1e-12);
         EXPECT_GT(objective.total(every_point(db)), 0.0);
 
-        // Switch random trajectories between endpoints and every point; the tracked join metric
-        // must equal a full recompute after each switch
+        // Switch random trajectories between endpoints and every point; the tracked similarity
+        // metric must equal a full recompute after each switch
         auto state = floor;
         const teacher::PreparedTrajectories prepared_floor(db, state);
         auto views = prepared_floor.views();
-        teacher::JoinState join(objective, views);
+        teacher::SimilarityState similarity(objective, views);
         teacher::RangeState range(objective, views);
         const auto full = every_point(db);
         const teacher::PreparedTrajectories prepared_full(db, full);
@@ -240,23 +241,24 @@ TEST_F(TeacherTest, ObjectiveIsZeroAtTheFloorAndTracksJoinExactly) {
             const auto &next = state[i].size() == 2 ? full[i] : floor[i];
             const double before = objective.total(state);
             const auto next_view = state[i].size() == 2 ? full_views[i] : floor_views[i];
-            const double old_metric = join.metric();
-            const auto proposal = join.propose(i, next_view);
+            const double old_metric = similarity.metric();
+            const auto proposal = similarity.propose(i, next_view);
             double own_error = -1.0;
-            EXPECT_NEAR(join.gain(i, next_view, own_error), proposal.gain, 1e-12);
+            EXPECT_NEAR(similarity.gain(i, next_view, own_error), proposal.gain, 1e-12);
             const auto range_proposal = range.propose(i, next_view);
             // Proposing must not change the state or this proposal
-            const auto stay = join.propose(i, views[i]);
+            const auto stay = similarity.propose(i, views[i]);
             EXPECT_DOUBLE_EQ(stay.gain, 0.0);
-            EXPECT_DOUBLE_EQ(join.metric(), old_metric);
+            EXPECT_DOUBLE_EQ(similarity.metric(), old_metric);
             const double predicted = proposal.gain;
             const double separable =
                 objective.separable(i, next) - objective.separable(i, state[i]);
             state[i] = next;
             views[i] = next_view;
-            join.apply(proposal);
+            similarity.apply(proposal);
             range.apply(range_proposal);
-            EXPECT_NEAR(join.metric(), objective.metrics(state)[teacher::Objective::Join], 1e-12);
+            EXPECT_NEAR(similarity.metric(),
+                        objective.metrics(state)[teacher::Objective::Similarity], 1e-12);
             EXPECT_NEAR(objective.total(state) - before,
                         predicted + range_proposal.gain + separable, 1e-9);
         }
@@ -282,7 +284,7 @@ TEST_F(TeacherTest, RangeObjectiveUsesMacroF1EvenWhenRecallPrefersAnotherSolutio
     const core::TrajectoryDb db(offsets, ids, times, lat, lon);
     auto config = small_config();
     config.k = 1;
-    config.join_eps_m = 50.0;
+    config.similarity_eps_m = 50.0;
     auto workloads = teacher::load_or_build_workloads(db, config, 9, m_dir);
     workloads.range.queries = {
         {{-101, -99, -1, 1, 1, 1}, {0, 1, 2, 3}},
@@ -360,28 +362,28 @@ TEST_F(TeacherTest, RangeStateAndIndependentMarginalsMatchTheEvaluator) {
     }
 }
 
-TEST_F(TeacherTest, SeveralJoinTermsAreTrackedExactly) {
+TEST_F(TeacherTest, SeveralSimilarityTermsAreTrackedExactly) {
     const auto db = random_db(2, 24, 20);
     auto config = small_config();
-    config.extra_join_eps_m = {config.join_eps_m * 0.5, config.join_eps_m * 2.0};
+    config.extra_similarity_eps_m = {config.similarity_eps_m * 0.5, config.similarity_eps_m * 2.0};
     const auto workloads = teacher::load_or_build_workloads(db, config, 9, m_dir);
-    ASSERT_EQ(workloads.extra_joins.size(), 2u);
-    EXPECT_LE(workloads.extra_joins[0].positives.size(), workloads.positives.size());
-    EXPECT_GE(workloads.extra_joins[1].positives.size(), workloads.positives.size());
+    ASSERT_EQ(workloads.extra_similarities.size(), 2u);
+    EXPECT_LE(workloads.extra_similarities[0].positives.size(), workloads.positives.size());
+    EXPECT_GE(workloads.extra_similarities[1].positives.size(), workloads.positives.size());
 
     const teacher::Objective single(db, workloads);
     {
         const teacher::Objective objective(db, workloads, {.term_weights = {0, 1, 1, 1}});
         EXPECT_EQ(objective.slots(), db.size() * 3u);
         EXPECT_NEAR(objective.total(core::endpoints_only(db)), 0.0, 1e-12);
-        EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Join], 1.0);
+        EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Similarity], 1.0);
 
         auto state = core::endpoints_only(db);
         const auto floor = state, full = every_point(db);
         const teacher::PreparedTrajectories prepared_floor(db, floor), prepared_full(db, full);
         const auto floor_views = prepared_floor.views(), full_views = prepared_full.views();
         auto views = floor_views;
-        teacher::JoinState join(objective, views);
+        teacher::SimilarityState similarity(objective, views);
         teacher::RangeState range(objective, views);
         std::mt19937_64 rng(4);
         for (int step = 0; step < 40; ++step) {
@@ -390,39 +392,40 @@ TEST_F(TeacherTest, SeveralJoinTermsAreTrackedExactly) {
             const auto &next = grow ? full[i] : floor[i];
             const auto next_view = grow ? full_views[i] : floor_views[i];
             const double before = objective.total(state);
-            const auto proposal = join.propose(i, next_view);
+            const auto proposal = similarity.propose(i, next_view);
             double own_error = -1.0;
-            EXPECT_NEAR(join.gain(i, next_view, own_error), proposal.gain, 1e-12);
+            EXPECT_NEAR(similarity.gain(i, next_view, own_error), proposal.gain, 1e-12);
             const auto range_proposal = range.propose(i, next_view);
             const double separable =
                 objective.separable(i, next) - objective.separable(i, state[i]);
             state[i] = next;
             views[i] = next_view;
-            join.apply(proposal);
+            similarity.apply(proposal);
             range.apply(range_proposal);
-            EXPECT_NEAR(join.metric(), objective.metrics(state)[teacher::Objective::Join], 1e-12);
+            EXPECT_NEAR(similarity.metric(),
+                        objective.metrics(state)[teacher::Objective::Similarity], 1e-12);
             EXPECT_NEAR(objective.total(state) - before,
                         proposal.gain + range_proposal.gain + separable, 1e-9);
         }
     }
-    // Without extra terms the workloads' extra joins are the only difference
+    // Without extra terms the workloads' extra similarities are the only difference
     teacher::TeacherWorkloads plain = workloads;
-    plain.extra_joins.clear();
+    plain.extra_similarities.clear();
     const teacher::Objective base(db, plain);
     EXPECT_EQ(base.slots(), db.size());
     EXPECT_GT(single.pair_count(), base.pair_count());
 }
 
-TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
+TEST_F(TeacherTest, SimilarityTermsAreNormalisedApartAndAveragedLikeJ4) {
     const auto db = random_db(2, 24, 20);
     auto config = small_config();
-    config.extra_join_eps_m = {config.join_eps_m * 1.5, config.join_eps_m * 2.0};
+    config.extra_similarity_eps_m = {config.similarity_eps_m * 1.5, config.similarity_eps_m * 2.0};
     const auto workloads = teacher::load_or_build_workloads(db, config, 9, m_dir);
     ASSERT_FALSE(workloads.positives.empty());
-    for (const auto &extra : workloads.extra_joins)
+    for (const auto &extra : workloads.extra_similarities)
         ASSERT_FALSE(extra.positives.empty());
     const teacher::Objective objective(db, workloads);
-    ASSERT_EQ(objective.join_terms(), 3u);
+    ASSERT_EQ(objective.similarity_terms(), 3u);
 
     auto macro_f1 = [&](const teacher::KeptPointsPerTrajectory &kept, std::size_t term) {
         const teacher::PreparedTrajectories prepared(db, kept);
@@ -459,10 +462,10 @@ TEST_F(TeacherTest, JoinTermsAreNormalisedApartAndAveragedLikeJ4) {
     double expected = 0;
     for (std::size_t term = 0; term < 3; ++term) {
         const double floor = macro_f1(core::endpoints_only(db), term);
-        EXPECT_NEAR(objective.join_floor(term), floor, 1e-12);
+        EXPECT_NEAR(objective.similarity_floor(term), floor, 1e-12);
         expected += (macro_f1(kept, term) - floor) / (1.0 - floor) / 3.0;
     }
-    EXPECT_NEAR(objective.metrics(kept)[teacher::Objective::Join], expected, 1e-12);
+    EXPECT_NEAR(objective.metrics(kept)[teacher::Objective::Similarity], expected, 1e-12);
 }
 
 TEST_F(TeacherTest, RankingKnnIsTrackedExactly) {
@@ -480,7 +483,7 @@ TEST_F(TeacherTest, RankingKnnIsTrackedExactly) {
     const teacher::PreparedTrajectories prepared_floor(db, floor), prepared_full(db, full);
     const auto floor_views = prepared_floor.views(), full_views = prepared_full.views();
     auto views = floor_views;
-    teacher::JoinState join(objective, views);
+    teacher::SimilarityState similarity(objective, views);
     teacher::RangeState range(objective, views);
     std::mt19937_64 rng(5);
     for (int step = 0; step < 40; ++step) {
@@ -492,12 +495,12 @@ TEST_F(TeacherTest, RankingKnnIsTrackedExactly) {
         const auto distances = knn.distances(i, next_view);
         const double knn_gain = knn.propose(i, distances);
         EXPECT_DOUBLE_EQ(knn.propose(i, knn.distances(i, views[i])), 0.0);
-        const auto proposal = join.propose(i, next_view);
+        const auto proposal = similarity.propose(i, next_view);
         const auto range_proposal = range.propose(i, next_view);
         const double separable = objective.separable(i, next) - objective.separable(i, state[i]);
         state[i] = next;
         views[i] = next_view;
-        join.apply(proposal);
+        similarity.apply(proposal);
         range.apply(range_proposal);
         knn.apply(i, distances);
         EXPECT_NEAR(knn.metric(), objective.metrics(state)[teacher::Objective::Knn], 1e-12);
@@ -533,7 +536,7 @@ TEST_F(TeacherTest, ContinuousKnnNearTiesMatchFullScoringThroughSwitches) {
     const core::TrajectoryDb db(offsets, ids, times, lat, lon);
     auto config = small_config();
     config.k = 1;
-    config.join_eps_m = 2.0;
+    config.similarity_eps_m = 2.0;
     const auto workloads = teacher::load_or_build_workloads(db, config, 99, m_dir);
     const auto full = every_point(db), floor = core::endpoints_only(db);
     const teacher::PreparedTrajectories prepared_full(db, full), prepared_floor(db, floor);
@@ -581,10 +584,10 @@ TEST_F(TeacherTest, TermWeightsScaleTheTerms) {
     const teacher::Objective equal(db, workloads);
     const teacher::Objective weighted(db, workloads, {.term_weights = {2.0, 1.0, 1.0, 0.0}});
     using T = teacher::Objective;
-    // Weights are relative: kNN gets 2/4 instead of 1/4, join drops out
+    // Weights are relative: kNN gets 2/4 instead of 1/4, similarity drops out
     EXPECT_NEAR(weighted.scale(T::Knn), 2.0 * equal.scale(T::Knn), 1e-12);
     EXPECT_NEAR(weighted.scale(T::Range), equal.scale(T::Range), 1e-12);
-    EXPECT_DOUBLE_EQ(weighted.scale(T::Join), 0.0);
+    EXPECT_DOUBLE_EQ(weighted.scale(T::Similarity), 0.0);
     // Every point kept is perfect on every term, so J_T is the weight share of the terms used
     EXPECT_NEAR(weighted.total(every_point(db)), (2.0 + 1.0 + 1.0) / 4.0, 1e-9);
     EXPECT_THROW(teacher::Objective(db, workloads, {.term_weights = {0.0, 0.0, 0.0, 0.0}}),
@@ -645,23 +648,23 @@ TEST_F(TeacherTest, TwoSidedMarginScoresOutsidersToo) {
                  std::invalid_argument);
 }
 
-TEST_F(TeacherTest, ExtraJoinThresholdsMustBeDistinctAndPositive) {
+TEST_F(TeacherTest, ExtraSimilarityThresholdsMustBeDistinctAndPositive) {
     const auto db = random_db(2, 24, 20);
     for (const auto &extra :
          {std::vector<double>{0.0}, std::vector<double>{-5.0},
-          std::vector<double>{small_config().join_eps_m}, std::vector<double>{40.0, 40.0}}) {
+          std::vector<double>{small_config().similarity_eps_m}, std::vector<double>{40.0, 40.0}}) {
         auto config = small_config();
-        config.extra_join_eps_m = extra;
+        config.extra_similarity_eps_m = extra;
         EXPECT_THROW(teacher::load_or_build_workloads(db, config, 9, m_dir), std::invalid_argument);
     }
 }
 
-TEST_F(TeacherTest, HeldOutJoinScoresOriginalQueriesAgainstCompressedPartners) {
+TEST_F(TeacherTest, HeldOutSimilarityScoresOriginalQueriesAgainstCompressedPartners) {
     const auto db = random_db(2, 24, 20);
     const auto workloads = teacher::load_or_build_workloads(db, small_config(), 9, m_dir);
     const teacher::Objective objective(db, workloads);
     // Every point kept is the original database: each query finds exactly its positives
-    EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Join], 1.0);
+    EXPECT_DOUBLE_EQ(objective.metrics(every_point(db))[teacher::Objective::Similarity], 1.0);
 
     std::mt19937_64 rng(21);
     auto kept = core::endpoints_only(db);
@@ -689,8 +692,8 @@ TEST_F(TeacherTest, HeldOutJoinScoresOriginalQueriesAgainstCompressedPartners) {
     }
     ASSERT_GT(counted, 0u);
     // One term, normalised by its own floor
-    const double floor = objective.join_floor(0);
-    EXPECT_NEAR(objective.metrics(kept)[teacher::Objective::Join],
+    const double floor = objective.similarity_floor(0);
+    EXPECT_NEAR(objective.metrics(kept)[teacher::Objective::Similarity],
                 (sum / static_cast<double>(counted) - floor) / (1.0 - floor), 1e-12);
 }
 
@@ -762,7 +765,7 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
             const teacher::Objective objective(db, workloads);
             const teacher::PreparedTrajectories prepared_orig(db, every_point(db));
             const auto orig_views = prepared_orig.views();
-            const teacher::JoinState orig_join(objective, orig_views);
+            const teacher::SimilarityState orig_similarity(objective, orig_views);
             for (int trial = 0; trial < 4; ++trial) {
                 auto kept = core::endpoints_only(db);
                 if (trial == 1)
@@ -776,11 +779,12 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
                     }
                 const teacher::PreparedTrajectories prepared(db, kept);
                 const auto views = prepared.views();
-                const teacher::JoinState state_join(objective, views);
+                const teacher::SimilarityState state_similarity(objective, views);
                 for (const bool original_partners : {false, true}) {
                     const std::span<const core::TrajectoryView> partners =
                         original_partners ? std::span<const core::TrajectoryView>{} : views;
-                    const auto &join_state = original_partners ? orig_join : state_join;
+                    const auto &similarity_state =
+                        original_partners ? orig_similarity : state_similarity;
                     for (std::size_t i = 0; i < db.size(); ++i) {
                         // Per-trajectory kNN: each query with i in its top k, i within its cutoff,
                         // minus each ranked outsider invasion inside the k-th neighbour distance
@@ -817,9 +821,9 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
                         const double expected =
                             objective.separable(i, views[i]) + knn +
                             objective.scale(teacher::Objective::Range) * range_gain +
-                            join_state.propose(i, views[i]).gain;
-                        const auto score = objective.prepare_independent(i, views[i], partners,
-                                                                         weights, &join_state);
+                            similarity_state.propose(i, views[i]).gain;
+                        const auto score = objective.prepare_independent(
+                            i, views[i], partners, weights, &similarity_state);
                         EXPECT_GE(score.bound + 1e-12, expected);
                         EXPECT_NEAR(objective.independent_value(score, expected - 1e-6), expected,
                                     1e-12);
@@ -830,7 +834,7 @@ TEST_F(TeacherTest, PreparedIndependentScoresMatchFullScoringAndSurvivePruning) 
                         EXPECT_NEAR(
                             objective.independent_value(i, views[i], partners,
                                                         -std::numeric_limits<double>::infinity(),
-                                                        weights, &join_state),
+                                                        weights, &similarity_state),
                             expected, 1e-12);
                     }
                 }
@@ -870,6 +874,49 @@ TEST_F(TeacherTest, ArmsKeepTheBudgetAndBestResponseOnlyImproves) {
     }
     EXPECT_GE(loop_jt, choice_jt - 1e-12);
     EXPECT_GE(refine_jt, loop_jt - 1e-12);
+}
+
+TEST_F(TeacherTest, TraceMatchesTheArmsAndLeavesThemUnchanged) {
+    const auto db = random_db(3, 30, 25);
+    auto workloads = teacher::load_or_build_workloads(db, small_config(), 11, m_dir);
+    const teacher::Teacher model(db, std::move(workloads), {}, 11);
+    const std::vector<std::string> arms(teacher::kArms.begin(), teacher::kArms.end());
+    const std::size_t budget = 2 * db.size() + 40;
+    teacher::Trace trace;
+    const auto traced = model.run(budget, arms, &trace);
+    const auto plain = model.run(budget, arms);
+
+    ASSERT_EQ(traced.size(), plain.size());
+    for (std::size_t a = 0; a < traced.size(); ++a)
+        EXPECT_EQ(traced[a].objective, plain[a].objective);
+
+    ASSERT_EQ(trace.curves.size(), db.size());
+    ASSERT_EQ(trace.rdp_curves.size(), db.size());
+    ASSERT_EQ(trace.choice.size(), db.size());
+    ASSERT_EQ(trace.loop.size(), db.size());
+    const auto total = [](const std::vector<std::size_t> &budgets) {
+        return std::accumulate(budgets.begin(), budgets.end(), std::size_t{0});
+    };
+    EXPECT_EQ(total(trace.equal_budgets), budget);
+    EXPECT_EQ(total(trace.rdp_budgets), budget);
+    EXPECT_EQ(total(trace.budgets), budget);
+    EXPECT_EQ(total(trace.final_budgets), budget);
+    for (std::size_t i = 0; i < db.size(); ++i) {
+        EXPECT_EQ(trace.curves[i].max_budget(), std::min(trace.caps[i], db.trajectory(i).size()));
+        EXPECT_EQ(trace.curves[i].method[trace.budgets[i] - 2], trace.choice[i]);
+        for (std::size_t k = 0; k < trace.curves[i].value.size(); ++k)
+            EXPECT_GE(trace.curves[i].value[k], trace.rdp_curves[i].value[k] - 1e-12);
+    }
+    const auto refine = traced.back();
+    EXPECT_EQ(trace.steps.back().stage, "BUDGET_LOOP_REFINE");
+    EXPECT_EQ(trace.steps.back().j_t, refine.objective);
+    ASSERT_TRUE(trace.steps.back().terms);
+    for (const auto &step : trace.steps)
+        EXPECT_GE(step.seconds, 0.0);
+    for (const auto &move : trace.moves) {
+        EXPECT_LT(move.trajectory, db.size());
+        EXPECT_GT(move.gain, 0.0);
+    }
 }
 
 // With 200 trajectories and k = 3 the kNN watch lists cover a small part of the database, so the
@@ -1247,10 +1294,10 @@ TEST_F(TeacherTest, RefineArmNeverLosesToLoopAndImprovesNonNestedBudget) {
     EXPECT_GE(result[1].objective + 1e-12, result[0].objective);
 }
 
-TEST_F(TeacherTest, JoinMarginContributesSeparablyInsideMarginTerm) {
+TEST_F(TeacherTest, SimilarityMarginContributesSeparablyInsideMarginTerm) {
     const auto db = random_db(17, 24, 20);
     auto cfg = small_config();
-    cfg.extra_join_eps_m = {50.0, 200.0};
+    cfg.extra_similarity_eps_m = {50.0, 200.0};
     auto workloads = teacher::load_or_build_workloads(db, cfg, 29, m_dir);
     teacher::add_ranked_neighbours(db, workloads, 3, 29, m_dir);
     const teacher::Objective margin(db, workloads, {.term_weights = {0, 0, 0, 0, 0, 1}});
@@ -1302,7 +1349,7 @@ TEST_F(TeacherTest, GreedyJointSequencePreservesInvariantsAndMatchesShapeMargin)
         EXPECT_EQ(sorted.back(), orig.size() - 1);
         EXPECT_EQ(std::ranges::adjacent_find(sorted), sorted.end());
 
-        // With WhereAt weight 0, shape_margin(cand) - shape_margin(endpoints) == separable(cand)
+        // With Where weight 0, shape_margin(cand) - shape_margin(endpoints) == separable(cand)
         const teacher::PreparedTrajectory cand(orig, sorted);
         const teacher::PreparedTrajectory ends(orig, std::vector<std::size_t>{0, orig.size() - 1});
         const double expected = obj.shape_margin(i, obj.deviation_profile(i, cand.view())) -

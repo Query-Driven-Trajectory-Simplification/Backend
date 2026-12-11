@@ -124,14 +124,15 @@ std::vector<double> RangeState::weights(std::size_t i) const {
     return weights;
 }
 
-JoinState::JoinState(const Objective &objective, std::span<const core::TrajectoryView> state)
+SimilarityState::SimilarityState(const Objective &objective,
+                                 std::span<const core::TrajectoryView> state)
     : m_objective(objective) {
     const std::size_t n = state.size();
     m_matched.assign(2 * objective.pair_count(), 0);
     m_hits.assign(objective.slots(), 0);
     m_found.assign(objective.slots(), 0);
-    m_sum.assign(objective.join_terms(), 0.0);
-    m_counted.assign(objective.join_terms(), 0);
+    m_sum.assign(objective.similarity_terms(), 0.0);
+    m_counted.assign(objective.similarity_terms(), 0);
     // Each direction from its compressed side
     std::vector<std::vector<char>> outcome(n);
     core::parallel_for(n, [&](std::size_t i) { outcome[i] = outcomes(i, state[i]); });
@@ -153,16 +154,16 @@ JoinState::JoinState(const Objective &objective, std::span<const core::Trajector
         }
 }
 
-bool JoinState::counted(std::size_t qslot, std::size_t found) const {
+bool SimilarityState::counted(std::size_t qslot, std::size_t found) const {
     return found + m_objective.truth(qslot) != 0;
 }
 
-double JoinState::f1(std::size_t qslot, std::size_t hits, std::size_t found) const {
+double SimilarityState::f1(std::size_t qslot, std::size_t hits, std::size_t found) const {
     return detail::f1_of(hits, found, m_objective.truth(qslot));
 }
 
-void JoinState::update_slot(const JoinLink &link, long delta, std::span<double> sum,
-                            std::span<long> n_counted) const {
+void SimilarityState::update_slot(const SimilarityLink &link, long delta, std::span<double> sum,
+                                  std::span<long> n_counted) const {
     const auto qslot = query_slot(link);
     const auto term = qslot / m_objective.db().size();
     const auto old_found = m_found[qslot], old_hits = m_hits[qslot];
@@ -179,15 +180,15 @@ void JoinState::update_slot(const JoinLink &link, long delta, std::span<double> 
     }
 }
 
-double JoinState::metric() const { return detail::mean_f1(m_objective, m_sum, m_counted); }
+double SimilarityState::metric() const { return detail::mean_f1(m_objective, m_sum, m_counted); }
 
 template <typename MatchedAt>
-double JoinState::gain_from(std::size_t i, MatchedAt &&matched_at) const {
+double SimilarityState::gain_from(std::size_t i, MatchedAt &&matched_at) const {
     const auto links = m_objective.links(i);
     if (links.empty())
         return 0.0;
-    std::array<double, detail::kMaxJoinTerms> sum{};
-    std::array<long, detail::kMaxJoinTerms> n_counted{};
+    std::array<double, detail::kMaxSimilarityTerms> sum{};
+    std::array<long, detail::kMaxSimilarityTerms> n_counted{};
     std::ranges::copy(m_sum, sum.begin());
     std::ranges::copy(m_counted, n_counted.begin());
     bool changed = false;
@@ -203,24 +204,26 @@ double JoinState::gain_from(std::size_t i, MatchedAt &&matched_at) const {
     }
     if (!changed)
         return 0.0;
-    const auto terms = m_objective.join_terms();
+    const auto terms = m_objective.similarity_terms();
     const double after = detail::mean_f1(m_objective, std::span(sum).first(terms),
                                          std::span(n_counted).first(terms));
-    return m_objective.scale(Objective::Join) * (after - metric());
+    return m_objective.scale(Objective::Similarity) * (after - metric());
 }
 
-JoinState::Proposal JoinState::propose(std::size_t i, const core::TrajectoryView &candidate) const {
+SimilarityState::Proposal SimilarityState::propose(std::size_t i,
+                                                   const core::TrajectoryView &candidate) const {
     return propose(i, outcomes(i, candidate));
 }
 
-double JoinState::gain(std::size_t i, const core::TrajectoryView &candidate,
-                       double &own_error) const {
-    return gain_from(i, [&](std::size_t, const JoinLink &link) {
+double SimilarityState::gain(std::size_t i, const core::TrajectoryView &candidate,
+                             double &own_error) const {
+    return gain_from(i, [&](std::size_t, const SimilarityLink &link) {
         return m_objective.held_out_match(i, link, candidate, own_error);
     });
 }
 
-std::vector<char> JoinState::outcomes(std::size_t i, const core::TrajectoryView &candidate) const {
+std::vector<char> SimilarityState::outcomes(std::size_t i,
+                                            const core::TrajectoryView &candidate) const {
     std::vector<char> matched;
     matched.reserve(m_objective.links(i).size());
     double own_error = -1.0;
@@ -229,7 +232,7 @@ std::vector<char> JoinState::outcomes(std::size_t i, const core::TrajectoryView 
     return matched;
 }
 
-std::vector<char> JoinState::stored(std::size_t i) const {
+std::vector<char> SimilarityState::stored(std::size_t i) const {
     const auto links = m_objective.links(i);
     std::vector<char> matched;
     matched.reserve(links.size());
@@ -238,20 +241,21 @@ std::vector<char> JoinState::stored(std::size_t i) const {
     return matched;
 }
 
-JoinState::Proposal JoinState::propose(std::size_t i, std::vector<char> matched) const {
+SimilarityState::Proposal SimilarityState::propose(std::size_t i, std::vector<char> matched) const {
     Proposal proposal{i, 0.0, std::move(matched)};
     if (proposal.matched.size() != m_objective.links(i).size())
-        throw std::invalid_argument("join proposal: outcome count does not match links");
-    proposal.gain = gain_from(
-        i, [&](std::size_t k, const JoinLink &) { return static_cast<bool>(proposal.matched[k]); });
+        throw std::invalid_argument("similarity proposal: outcome count does not match links");
+    proposal.gain = gain_from(i, [&](std::size_t k, const SimilarityLink &) {
+        return static_cast<bool>(proposal.matched[k]);
+    });
     return proposal;
 }
 
-void JoinState::apply(const Proposal &proposal) {
+void SimilarityState::apply(const Proposal &proposal) {
     const auto i = proposal.trajectory;
     const auto links = m_objective.links(i);
     if (proposal.matched.size() != links.size())
-        throw std::invalid_argument("join proposal: outcome count does not match links");
+        throw std::invalid_argument("similarity proposal: outcome count does not match links");
     for (std::size_t k = 0; k < links.size(); ++k) {
         const auto &link = links[k];
         const bool now = m_matched[pair_slot(i, link)];

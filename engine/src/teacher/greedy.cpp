@@ -57,7 +57,7 @@ Greedy::Greedy(const Objective &objective, std::size_t i)
 
     m_probes = objective.probes(i);
     if (!m_probes.empty())
-        m_probe_weight = objective.scale(Objective::WhereAt) * objective.where_at_weight() /
+        m_probe_weight = objective.scale(Objective::Where) * objective.where_weight() /
                          static_cast<double>(m_probes.size());
 }
 
@@ -139,7 +139,7 @@ std::vector<std::size_t> Greedy::run(std::size_t budget, std::span<const std::si
     return kept;
 }
 
-// Shared incremental Range + Where-At state for sequence() and joint_sequence()
+// Shared incremental Range + Where state for sequence() and joint_sequence()
 struct Greedy::SequenceState {
     const Greedy &g;
     std::size_t n;
@@ -149,7 +149,7 @@ struct Greedy::SequenceState {
     std::vector<char> kept;
     std::vector<char> covered;
     std::vector<double> range_gain;
-    std::vector<double> where_at_gain;
+    std::vector<double> where_gain;
     std::vector<double> current_scores;
     std::vector<std::size_t> seq;
     std::size_t count = 0;
@@ -158,7 +158,7 @@ struct Greedy::SequenceState {
         : g(greedy), n(g.m_trajectory.size()), budget(std::min(limit, n)),
           far_sq(g.m_max_tolerance * g.m_max_tolerance * (1.0 + 1e-12)),
           near_sq(g.m_min_tolerance * g.m_min_tolerance * (1.0 - 1e-12)), kept(n, 0),
-          covered(g.box_count(), 0), range_gain(n, 0.0), where_at_gain(n, 0.0),
+          covered(g.box_count(), 0), range_gain(n, 0.0), where_gain(n, 0.0),
           current_scores(g.m_probes.size()) {
         seq.reserve(budget);
         std::vector<double> diff(n + 1, 0.0);
@@ -186,7 +186,7 @@ struct Greedy::SequenceState {
         return true;
     }
 
-    void refresh_where_at(std::size_t from, std::size_t to) {
+    void refresh_where(std::size_t from, std::size_t to) {
         if (g.m_probes.empty())
             return;
         const auto [lo, hi] = g.probes_between(from, to);
@@ -201,16 +201,16 @@ struct Greedy::SequenceState {
                                         : g.score_probe(p, j, to, near_sq, far_sq);
                 gain += then - now;
             }
-            where_at_gain[j] = gain * g.m_probe_weight;
+            where_gain[j] = gain * g.m_probe_weight;
         }
     }
 
-    std::pair<double, std::size_t> best_range_where_at() const {
+    std::pair<double, std::size_t> best_range_where() const {
         double best = kMinGain;
         std::size_t pick = n;
         for (std::size_t j = 1; j + 1 < n; ++j)
-            if (!kept[j] && range_gain[j] + where_at_gain[j] > best) {
-                best = range_gain[j] + where_at_gain[j];
+            if (!kept[j] && range_gain[j] + where_gain[j] > best) {
+                best = range_gain[j] + where_gain[j];
                 pick = j;
             }
         return {best, pick};
@@ -235,17 +235,17 @@ std::vector<std::size_t> Greedy::sequence(std::size_t limit,
     keep(0);
     keep(st.n - 1);
     if (st.count < st.budget)
-        st.refresh_where_at(0, st.n - 1);
+        st.refresh_where(0, st.n - 1);
 
     while (st.count < st.budget) {
-        const auto [best, pick] = st.best_range_where_at();
+        const auto [best, pick] = st.best_range_where();
         if (pick == st.n)
             break;
         keep(pick);
         if (!m_probes.empty() && st.count < st.budget) {
             const auto it = order.find(pick);
-            st.refresh_where_at(*std::prev(it), pick);
-            st.refresh_where_at(pick, *std::next(it));
+            st.refresh_where(*std::prev(it), pick);
+            st.refresh_where(pick, *std::next(it));
         }
     }
     st.finish_with_fill(fill);
@@ -293,7 +293,7 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
     SequenceState st(*this, limit);
     st.keep(0);
     st.keep(n - 1);
-    st.refresh_where_at(0, n - 1);
+    st.refresh_where(0, n - 1);
     std::vector<ActiveSeg> active;
     active.reserve(budget);
     active.push_back(make_seg(0, n - 1));
@@ -333,7 +333,7 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
             const double new_arc = sum_arc - seg.arc_shape_num + seg.split_arc_shape_num;
             const double sm_gain =
                 m_objective.shape_margin(m_index, make_profile(new_max, new_rms, new_arc)) - cur_sm;
-            const double total_gain = st.range_gain[w] + st.where_at_gain[w] + sm_gain;
+            const double total_gain = st.range_gain[w] + st.where_gain[w] + sm_gain;
             if (total_gain > best) {
                 best = total_gain;
                 pick = w;
@@ -341,8 +341,8 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
             }
         }
 
-        // 2. Evaluate the top Range+Where-At point with its exact Shape+Margin gain
-        const auto [top_rw, rw_j] = st.best_range_where_at();
+        // 2. Evaluate the top Range+Where point with its exact Shape+Margin gain
+        const auto [top_rw, rw_j] = st.best_range_where();
         if (rw_j < n) {
             std::size_t s = 0;
             while (s < active.size() && !(active[s].a < rw_j && rw_j < active[s].c))
@@ -376,15 +376,15 @@ std::vector<std::size_t> Greedy::joint_sequence(std::size_t limit,
             active[pick_seg] = make_seg(a, pick);
             active.insert(active.begin() + static_cast<std::ptrdiff_t>(pick_seg + 1),
                           make_seg(pick, c));
-            st.refresh_where_at(a, pick);
-            st.refresh_where_at(pick, c);
+            st.refresh_where(a, pick);
+            st.refresh_where(pick, c);
         }
     }
     st.finish_with_fill(fill);
     return std::move(st.seq);
 }
 
-// Shared per-kept-set segment, Where-At, and Range-box state for 1-opt refinement and point trades
+// Shared per-kept-set segment, Where, and Range-box state for 1-opt refinement and point trades
 struct Greedy::LocalContext {
     const Greedy &g;
     std::span<const std::size_t> kept;
@@ -404,7 +404,7 @@ struct Greedy::LocalContext {
     std::vector<double> seg_err;
     std::vector<double> seg_rms;
     std::vector<double> seg_arc_shape;
-    std::vector<double> seg_wa_score;
+    std::vector<double> seg_where_score;
     std::vector<std::size_t> worst_pt;
     std::vector<std::size_t> seg_order;
     std::vector<std::size_t> rms_order;
@@ -418,7 +418,7 @@ struct Greedy::LocalContext {
           shape_near_sq(g.m_min_shape * g.m_min_shape * (1.0 - 1e-12)),
           arc(g.m_objective.arc(g.m_index)), is_kept(n, 0), live_box_weight(g.box_count(), 0.0),
           uncovered_gain(n, 0.0), sole_boxes(b), seg_err(segs, 0.0), seg_rms(segs, 0.0),
-          seg_arc_shape(segs, 0.0), seg_wa_score(segs, 0.0), worst_pt(segs, n), seg_order(segs),
+          seg_arc_shape(segs, 0.0), seg_where_score(segs, 0.0), worst_pt(segs, n), seg_order(segs),
           rms_order(segs) {
         for (const auto idx : kept)
             is_kept[idx] = 1;
@@ -460,7 +460,7 @@ struct Greedy::LocalContext {
             seg_arc_shape[r] = sg.arc_shape_num;
             worst_pt[r] = sg.worst;
             if (g.m_probe_weight > 0.0)
-                seg_wa_score[r] = seg_wa(kept[r], kept[r + 1]);
+                seg_where_score[r] = seg_where(kept[r], kept[r + 1]);
         }
         std::iota(seg_order.begin(), seg_order.end(), 0);
         std::ranges::sort(seg_order, [&](std::size_t a, std::size_t c) {
@@ -480,7 +480,7 @@ struct Greedy::LocalContext {
         return g.probes_between(from, to);
     }
 
-    double seg_wa(std::size_t from, std::size_t to) const {
+    double seg_where(std::size_t from, std::size_t to) const {
         const auto [lo, hi] = probes_between(from, to);
         double sum = 0.0;
         for (std::size_t p = lo; p < hi; ++p)
@@ -543,16 +543,16 @@ struct Greedy::LocalContext {
             double rng_loss = 0.0;
             for (const auto box : sole_boxes[m])
                 rng_loss += live_box_weight[box];
-            double wa_loss = 0.0;
+            double where_loss = 0.0;
             if (g.m_probe_weight > 0.0)
-                wa_loss =
-                    (seg_wa_score[m - 1] + seg_wa_score[m] - seg_wa(kept[m - 1], kept[m + 1])) *
-                    g.m_probe_weight;
+                where_loss = (seg_where_score[m - 1] + seg_where_score[m] -
+                              seg_where(kept[m - 1], kept[m + 1])) *
+                             g.m_probe_weight;
             const auto merged = seg_geom(kept[m - 1], kept[m + 1]);
             const double arc_loss =
                 arc_scale * (seg_arc_shape[m - 1] + seg_arc_shape[m] - merged.arc_shape_num);
             const double rms_loss = merged.rms_num - (seg_rms[m - 1] + seg_rms[m]);
-            drops.push_back({m, rng_loss + wa_loss + arc_loss, merged.max_sq, rms_loss});
+            drops.push_back({m, rng_loss + where_loss + arc_loss, merged.max_sq, rms_loss});
         }
         std::vector<std::size_t> drop_set;
         auto add_top = [&](std::size_t k, auto field) {
@@ -573,15 +573,14 @@ struct Greedy::LocalContext {
     }
 
     struct IntervalScan {
-        double best_joint_gain = kMinGain, best_where_at_gain = kMinGain,
-               best_range_gain = kMinGain;
-        std::size_t best_joint_idx = 0, best_where_at_idx = 0, best_range_idx = 0;
+        double best_joint_gain = kMinGain, best_where_gain = kMinGain, best_range_gain = kMinGain;
+        std::size_t best_joint_idx = 0, best_where_idx = 0, best_range_idx = 0;
     };
 
     // Range gain is evaluated at every point. For long intervals with many probes,
-    // sample where-at gain first, then scan around the best sample.
+    // sample where gain first, then scan around the best sample.
     IntervalScan
-    scan_interval(std::size_t start_idx, std::size_t end_idx, double base_where_at_score,
+    scan_interval(std::size_t start_idx, std::size_t end_idx, double base_where_score,
                   double min_joint_gain = kMinGain,
                   std::size_t initial_joint_idx = std::numeric_limits<std::size_t>::max(),
                   std::span<const double> extra_gain = {}) const {
@@ -593,7 +592,7 @@ struct Greedy::LocalContext {
             return uncovered_gain[point_idx] +
                    (extra_gain.empty() ? 0.0 : extra_gain[point_idx - start_idx]);
         };
-        auto score_where_at_gain = [&](std::size_t point_idx) {
+        auto score_where_gain = [&](std::size_t point_idx) {
             if (g.m_probe_weight <= 0.0 || first_probe == past_last_probe)
                 return 0.0;
             const double point_time = static_cast<double>(trajectory.t[point_idx]);
@@ -602,16 +601,16 @@ struct Greedy::LocalContext {
                 probe_score += g.m_probes[probe_idx].t < point_time
                                    ? score_on(probe_idx, start_idx, point_idx)
                                    : score_on(probe_idx, point_idx, end_idx);
-            return probe_score * g.m_probe_weight - base_where_at_score;
+            return probe_score * g.m_probe_weight - base_where_score;
         };
         IntervalScan result{min_joint_gain, kMinGain, kMinGain, initial_joint_idx, n, n};
-        auto consider = [&](std::size_t point_idx, double range_gain, double where_at_gain) {
-            if (where_at_gain > result.best_where_at_gain) {
-                result.best_where_at_gain = where_at_gain;
-                result.best_where_at_idx = point_idx;
+        auto consider = [&](std::size_t point_idx, double range_gain, double where_gain) {
+            if (where_gain > result.best_where_gain) {
+                result.best_where_gain = where_gain;
+                result.best_where_idx = point_idx;
             }
-            if (range_gain + where_at_gain > result.best_joint_gain) {
-                result.best_joint_gain = range_gain + where_at_gain;
+            if (range_gain + where_gain > result.best_joint_gain) {
+                result.best_joint_gain = range_gain + where_gain;
                 result.best_joint_idx = point_idx;
             }
         };
@@ -623,7 +622,7 @@ struct Greedy::LocalContext {
                     result.best_range_gain = range_gain;
                     result.best_range_idx = point_idx;
                 }
-                consider(point_idx, range_gain, score_where_at_gain(point_idx));
+                consider(point_idx, range_gain, score_where_gain(point_idx));
             }
             return result;
         }
@@ -637,7 +636,7 @@ struct Greedy::LocalContext {
             }
             if ((point_idx - start_idx) % stride == 0) {
                 const double previous_best_gain = result.best_joint_gain;
-                consider(point_idx, range_gain, score_where_at_gain(point_idx));
+                consider(point_idx, range_gain, score_where_gain(point_idx));
                 if (result.best_joint_gain > previous_best_gain)
                     best_sample_idx = point_idx;
             }
@@ -647,15 +646,15 @@ struct Greedy::LocalContext {
                 best_sample_idx > start_idx + stride ? best_sample_idx - stride : start_idx + 1;
             const std::size_t last_idx = std::min(end_idx - 1, best_sample_idx + stride);
             for (std::size_t point_idx = first_idx; point_idx <= last_idx; ++point_idx)
-                consider(point_idx, range_gain_at(point_idx), score_where_at_gain(point_idx));
+                consider(point_idx, range_gain_at(point_idx), score_where_gain(point_idx));
         }
         if (result.best_range_idx < n)
             consider(result.best_range_idx, result.best_range_gain,
-                     score_where_at_gain(result.best_range_idx));
+                     score_where_gain(result.best_range_idx));
         return result;
     }
 
-    // Up to 8 top global unkept insertion points (Fréchet max/RMS + Range + Where-At)
+    // Up to 8 top global unkept insertion points (Fréchet max/RMS + Range + Where)
     std::vector<std::size_t> add_candidates() const {
         if (b >= n)
             return {};
@@ -678,16 +677,16 @@ struct Greedy::LocalContext {
             double score;
             std::size_t q;
         };
-        std::vector<InsertScore> best_joint, best_wa_only, best_rng_only;
+        std::vector<InsertScore> best_joint, best_where_only, best_rng_only;
         for (std::size_t r = 0; r < segs; ++r) {
             const std::size_t a = kept[r], c = kept[r + 1];
             if (c <= a + 1)
                 continue;
-            const auto scan = scan_interval(a, c, seg_wa_score[r] * g.m_probe_weight);
+            const auto scan = scan_interval(a, c, seg_where_score[r] * g.m_probe_weight);
             if (scan.best_joint_idx < n)
                 best_joint.push_back({scan.best_joint_gain, scan.best_joint_idx});
-            if (scan.best_where_at_idx < n)
-                best_wa_only.push_back({scan.best_where_at_gain, scan.best_where_at_idx});
+            if (scan.best_where_idx < n)
+                best_where_only.push_back({scan.best_where_gain, scan.best_where_idx});
             if (scan.best_range_idx < n)
                 best_rng_only.push_back({scan.best_range_gain, scan.best_range_idx});
         }
@@ -697,12 +696,12 @@ struct Greedy::LocalContext {
             });
         };
         sort_ins(best_joint);
-        sort_ins(best_wa_only);
+        sort_ins(best_where_only);
         sort_ins(best_rng_only);
         for (std::size_t k = 0; k < std::min<std::size_t>(2, best_joint.size()); ++k)
             add_insert(best_joint[k].q);
-        if (!best_wa_only.empty())
-            add_insert(best_wa_only[0].q);
+        if (!best_where_only.empty())
+            add_insert(best_where_only[0].q);
         if (!best_rng_only.empty())
             add_insert(best_rng_only[0].q);
         return add_set;
@@ -764,7 +763,7 @@ Greedy::refine_candidates(std::span<const std::size_t> kept, std::span<const dou
         }
         const double cur_range = ctx.uncovered_gain[cur] + (extra.empty() ? 0.0 : extra[cur - a]);
         const double cur_score =
-            cur_range + (ctx.seg_wa_score[m - 1] + ctx.seg_wa_score[m]) * m_probe_weight;
+            cur_range + (ctx.seg_where_score[m - 1] + ctx.seg_where_score[m]) * m_probe_weight;
         const auto scan = ctx.scan_interval(a, c, 0.0, cur_score, cur, extra);
         if (scan.best_joint_idx != cur && scan.best_joint_gain > cur_score + kMinGain)
             shifts.push_back({scan.best_joint_gain - cur_score, m, scan.best_joint_idx});

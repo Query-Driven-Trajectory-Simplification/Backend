@@ -67,8 +67,10 @@ def train_stage2(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=MIN_LEARNING_RATE)
 
     num_samples = len(norm_features)
+    history = []
     model.train()
     for _ in range(epochs):
+        epoch_loss = 0.0
         perm = torch.randperm(num_samples, device=device)
         for batch_start in range(0, num_samples, BATCH_SIZE):
             batch_idx = perm[batch_start : batch_start + BATCH_SIZE]
@@ -76,8 +78,10 @@ def train_stage2(
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            epoch_loss += loss.item() * len(batch_idx)
+        history.append((epoch_loss / num_samples, scheduler.get_last_lr()[0]))
         scheduler.step()
     model.eval()
     # The fixed-weight baseline
     fixed_preset = int(total_scores.argmax())
-    return model, mean, std, fixed_preset
+    return model, mean, std, fixed_preset, history

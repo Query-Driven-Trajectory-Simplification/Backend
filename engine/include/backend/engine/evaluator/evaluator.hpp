@@ -1,12 +1,12 @@
 #pragma once
 
 #include "backend/engine/core/trajectory_db.hpp"
-#include "backend/engine/evaluator/join.hpp"
 #include "backend/engine/evaluator/knn.hpp"
-#include "backend/engine/evaluator/where_at.hpp"
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
+#include "backend/engine/evaluator/where.hpp"
 #include "backend/engine/query/knn.hpp"
 #include "backend/engine/query/range_query.hpp"
+#include "backend/engine/query/similarity.hpp"
 
 #include <cstdint>
 #include <limits>
@@ -18,33 +18,34 @@ namespace evaluator {
 // A missing workload leaves its scores NaN. Workloads must outlive the evaluator.
 struct Workloads {
     const query::KnnWorkload *knn = nullptr; // a pointer, as it also carries k and the query db
-    std::span<const query::WhereAtQuery> where_at = {};
+    std::span<const query::WhereQuery> where = {};
     std::span<const query::RangeQuery> range = {};
-    const query::JoinWorkload *join = nullptr; // a pointer, as it also carries eps and the queries
-    // Extra thresholds, averaged into the reported join score
-    std::span<const query::JoinWorkload> join_grid = {};
+    const query::SimilarityWorkload *similarity =
+        nullptr; // a pointer, as it also carries eps and the queries
+    // Extra thresholds, averaged into the reported similarity score
+    std::span<const query::SimilarityWorkload> similarity_grid = {};
 };
 
 struct Scoretable {
     KnnScores knn;
     double range_recall = std::numeric_limits<double>::quiet_NaN();
-    WhereAtScores where_at;
-    JoinScores join;
+    WhereScores where;
+    SimilarityScores similarity;
     double range_f1 = std::numeric_limits<double>::quiet_NaN();
-    std::vector<JoinScores> join_grid; // in Workloads::join_grid order
+    std::vector<SimilarityScores> similarity_grid; // in Workloads::similarity_grid order
 };
 
 struct EvaluationResult {
     ScoreTable scores;
     std::vector<KnnAnswer> knn;
     std::vector<std::vector<std::int32_t>> range;
-    std::vector<JoinPair> join;
+    std::vector<SimilarityPair> similarity;
 };
 
 class Evaluator {
   public:
     Evaluator(const core::TrajectoryDb &original, const core::TrajectoryDb &simplified,
-              Workloads workloads = {}, WhereAtScoringConfig where_at_config = {});
+              Workloads workloads = {}, WhereScoringConfig where_config = {});
 
     EvaluationResult evaluate() const;
 
@@ -52,13 +53,13 @@ class Evaluator {
     KnnScores get_knn_scores() const;
     double get_range_recall() const;
     double get_range_f1() const;
-    WhereAtScores get_where_at_scores() const;
-    JoinScores get_join_scores() const;
+    WhereScores get_where_scores() const;
+    SimilarityScores get_similarity_scores() const;
 
   private:
     const core::TrajectoryDb &m_simplified;
     Workloads m_workloads;
-    WhereAtScoringConfig m_where_at_config;
+    WhereScoringConfig m_where_config;
 };
 
 } // namespace evaluator

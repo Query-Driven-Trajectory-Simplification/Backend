@@ -22,7 +22,7 @@ struct RouteArc {
     double inv_length = 1.0;
 };
 
-struct WhereAtProbes {
+struct WhereProbes {
     std::vector<TimedPoint> points;
     std::vector<std::size_t> first_at_or_after;
     double weight_each = 0.0;
@@ -37,7 +37,7 @@ struct RangeCoverage {
 // multiple selector weight evaluations such as score-presets
 struct PoolScoringInputs {
     RouteArc arc;
-    WhereAtProbes where_at;
+    WhereProbes where;
     RangeCoverage range;
 };
 

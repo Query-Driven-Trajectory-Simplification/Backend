@@ -1,4 +1,4 @@
-#include "backend/engine/query/where_at_query.hpp"
+#include "backend/engine/query/where_query.hpp"
 #include "backend/engine/core/interpolation.hpp"
 
 #include <algorithm>
@@ -15,11 +15,11 @@ struct EligibleInterval {
     double cumulative_duration;
 };
 
-void validate_config(const WhereAtConfig &config) {
+void validate_config(const WhereConfig &config) {
     if (config.probes_per_trajectory == 0)
-        throw std::invalid_argument("where-at: probes_per_trajectory must be positive");
+        throw std::invalid_argument("where: probes_per_trajectory must be positive");
     if (!std::isfinite(config.max_gap_seconds) || config.max_gap_seconds <= 0)
-        throw std::invalid_argument("where-at: max_gap_seconds must be finite and positive");
+        throw std::invalid_argument("where: max_gap_seconds must be finite and positive");
 }
 
 std::vector<EligibleInterval> eligible_intervals(const core::TrajectoryView &trajectory,
@@ -61,11 +61,11 @@ double sample_time(const std::vector<EligibleInterval> &intervals, std::size_t p
 
 } // namespace
 
-WhereAtWorkload generate_where_at_queries(const core::TrajectoryDb &original,
-                                          const WhereAtConfig &config, std::uint64_t seed) {
+WhereWorkload generate_where_queries(const core::TrajectoryDb &original, const WhereConfig &config,
+                                     std::uint64_t seed) {
     validate_config(config);
 
-    WhereAtWorkload result;
+    WhereWorkload result;
     std::size_t eligible = 0;
     for (std::size_t i = 0; i < original.size(); ++i) {
         const auto times = original.trajectory(i).t;
@@ -75,7 +75,7 @@ WhereAtWorkload generate_where_at_queries(const core::TrajectoryDb &original,
             }) != times.end();
     }
     if (eligible > result.queries.max_size() / config.probes_per_trajectory)
-        throw std::length_error("where-at: too many probes");
+        throw std::length_error("where: too many probes");
     result.queries.reserve(eligible * config.probes_per_trajectory);
     std::mt19937_64 rng(seed);
     for (std::size_t i = 0; i < original.size(); i++) {

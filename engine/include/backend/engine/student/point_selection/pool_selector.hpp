@@ -11,12 +11,12 @@ namespace student {
 
 // Relative weights of the selector's three terms; only their ratios matter
 struct SelectorWeights {
-    double w_geo = 1.0; // shape: mean and max perpendicular deviation (kNN, join proxy)
-    double w_wa = 1.0;  // where-at ramp on probes along the trajectory
-    double w_rng = 1.0; // sampled range boxes newly covered
+    double w_geo = 1.0;   // shape: mean and max perpendicular deviation (kNN, similarity proxy)
+    double w_where = 1.0; // where ramp on probes along the trajectory
+    double w_rng = 1.0;   // sampled range boxes newly covered
 };
 
-// The test workloads' where-at shape and probe count (config.where_at, config.where_at_scoring)
+// The test workloads' where shape and probe count (config.where, config.where_scoring)
 // and the knot-polish passes (config.student.rb_passes). Defaults match pipeline::Config's
 struct SelectorShape {
     double min_tolerance_m = 25.0;

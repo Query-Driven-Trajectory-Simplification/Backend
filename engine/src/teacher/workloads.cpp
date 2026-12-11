@@ -3,8 +3,8 @@
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/core/timer.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
-#include "backend/engine/query/join.hpp"
 #include "backend/engine/query/knn.hpp"
+#include "backend/engine/query/similarity.hpp"
 
 #include <atomic>
 #include <bit>
@@ -85,19 +85,19 @@ std::vector<KnnEntry> build_knn(const core::TrajectoryDb &db, const WorkloadConf
 
 // Endpoint-compatible original pairs at eps_m, split into true matches and potential false
 // positives
-void collect_pairs(const core::TrajectoryDb &db, double eps_m, std::vector<JoinPair> &positives,
-                   std::vector<JoinPair> &negatives) {
+void collect_pairs(const core::TrajectoryDb &db, double eps_m,
+                   std::vector<SimilarityPair> &positives, std::vector<SimilarityPair> &negatives) {
     if (!std::isfinite(eps_m) || eps_m <= 0.0)
         throw std::invalid_argument("teacher workloads: eps_m must be finite and positive");
     const std::size_t n = db.size();
-    std::vector<std::vector<JoinPair>> pos(n), neg(n);
+    std::vector<std::vector<SimilarityPair>> pos(n), neg(n);
     core::parallel_for(n, [&](std::size_t i) {
         const auto a = db.trajectory(i);
         for (std::size_t j = i + 1; j < n; ++j) {
             const auto b = db.trajectory(j);
             if (query::endpoint_lower_bound(a, b) > eps_m)
                 continue;
-            const JoinPair pair{static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)};
+            const SimilarityPair pair{static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j)};
             if (query::continuous_frechet_within(a, b, eps_m))
                 pos[i].push_back(pair);
             else
@@ -112,7 +112,7 @@ void collect_pairs(const core::TrajectoryDb &db, double eps_m, std::vector<JoinP
     }
 }
 
-void write_pairs(std::ofstream &out, const std::vector<JoinPair> &pairs) {
+void write_pairs(std::ofstream &out, const std::vector<SimilarityPair> &pairs) {
     put<std::uint64_t>(out, pairs.size());
     for (const auto &pair : pairs) {
         put(out, pair.i);
@@ -120,7 +120,7 @@ void write_pairs(std::ofstream &out, const std::vector<JoinPair> &pairs) {
     }
 }
 
-void read_pairs(std::ifstream &in, std::vector<JoinPair> &pairs) {
+void read_pairs(std::ifstream &in, std::vector<SimilarityPair> &pairs) {
     pairs.resize(get<std::uint64_t>(in));
     for (auto &pair : pairs) {
         pair.i = get<std::uint32_t>(in);
@@ -149,7 +149,7 @@ void save(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t d
         put(out, seed);
         put(out, db_fingerprint);
         put<std::uint64_t>(out, workloads.k);
-        put(out, workloads.join_eps_m);
+        put(out, workloads.similarity_eps_m);
         put<std::uint8_t>(out, kCacheContinuous);
         put<std::uint64_t>(out, workloads.knn.size());
         for (const auto &entry : workloads.knn) {
@@ -174,7 +174,7 @@ bool load(const std::filesystem::path &file, std::uint64_t seed, std::uint64_t d
     const auto k = get<std::uint64_t>(in);
     const auto eps = get<double>(in);
     const auto variant = get<std::uint8_t>(in);
-    if (k != config.k || eps != config.join_eps_m || variant != kCacheContinuous)
+    if (k != config.k || eps != config.similarity_eps_m || variant != kCacheContinuous)
         return false;
     workloads.knn.resize(get<std::uint64_t>(in));
     for (auto &entry : workloads.knn) {
@@ -198,11 +198,11 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
                                          const std::filesystem::path &cache_dir) {
     if (config.k == 0)
         throw std::invalid_argument("teacher workloads: k must be positive");
-    query::check_extra_thresholds(config.extra_join_eps_m, config.join_eps_m,
-                                  "teacher workloads: extra_join_eps_m");
+    query::check_extra_thresholds(config.extra_similarity_eps_m, config.similarity_eps_m,
+                                  "teacher workloads: extra_similarity_eps_m");
     TeacherWorkloads workloads;
     workloads.k = config.k;
-    workloads.join_eps_m = config.join_eps_m;
+    workloads.similarity_eps_m = config.similarity_eps_m;
     const auto db_fingerprint = fingerprint(db);
     const auto file = cache_dir / std::format("teacher_cache_seed{}.bin", seed);
 
@@ -215,21 +215,21 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
         workloads.knn = build_knn(db, config);
         std::cout << std::format("teacher: kNN {:.1f} s\n", core::seconds_since(start));
         start = std::chrono::steady_clock::now();
-        collect_pairs(db, config.join_eps_m, workloads.positives, workloads.negatives);
-        std::cout << std::format("teacher: join pairs {:.1f} s\n", core::seconds_since(start));
+        collect_pairs(db, config.similarity_eps_m, workloads.positives, workloads.negatives);
+        std::cout << std::format("teacher: similarity pairs {:.1f} s\n",
+                                 core::seconds_since(start));
         save(file, seed, db_fingerprint, workloads);
         std::cout << "teacher: cache saved to " << file.string() << '\n';
     }
 
     workloads.range = query::generate_range_queries(db, config.range, seed + kRangeSeedOffset);
-    workloads.where_at =
-        query::generate_where_at_queries(db, config.where_at, seed + kWhereAtSeedOffset);
-    for (const double eps : config.extra_join_eps_m) {
-        ExtraJoin extra{.eps_m = eps, .positives = {}, .negatives = {}};
+    workloads.where = query::generate_where_queries(db, config.where, seed + kWhereSeedOffset);
+    for (const double eps : config.extra_similarity_eps_m) {
+        ExtraSimilarity extra{.eps_m = eps, .positives = {}, .negatives = {}};
         collect_pairs(db, eps, extra.positives, extra.negatives);
-        std::cout << std::format("teacher: extra join at {} m, {} pairs, {} negatives\n", eps,
+        std::cout << std::format("teacher: extra similarity at {} m, {} pairs, {} negatives\n", eps,
                                  extra.positives.size(), extra.negatives.size());
-        workloads.extra_joins.push_back(std::move(extra));
+        workloads.extra_similarities.push_back(std::move(extra));
     }
 
     std::size_t invalid = 0;
@@ -239,7 +239,7 @@ TeacherWorkloads load_or_build_workloads(const core::TrajectoryDb &db, const Wor
                              "boxes, {} probes\n",
                              workloads.knn.size(), invalid, workloads.positives.size(),
                              workloads.negatives.size(), workloads.range.queries.size(),
-                             workloads.where_at.queries.size());
+                             workloads.where.queries.size());
     return workloads;
 }
 

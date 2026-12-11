@@ -27,7 +27,8 @@ struct StudentInputs {
 
 StudentInputs build_student_inputs(const core::TrajectoryDb &db,
                                    const query::RangeConfig &range_shape,
-                                   const SelectorShape &selector_shape);
+                                   const SelectorShape &selector_shape,
+                                   std::size_t target_boxes = 128000);
 
 // Stage 1: per-trajectory budgets summing to total_budget
 std::vector<std::size_t> predict_budgets(const StudentInputs &input_ctx, const StudentModel &model,

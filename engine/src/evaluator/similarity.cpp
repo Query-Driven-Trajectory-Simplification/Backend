@@ -1,4 +1,4 @@
-#include "backend/engine/evaluator/join.hpp"
+#include "backend/engine/evaluator/similarity.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
 
@@ -30,8 +30,9 @@ double average(const std::vector<double> &values) {
                         : sum / static_cast<double>(counted);
 }
 
-JoinEvaluation run_join_impl(const core::TrajectoryDb &simplified,
-                             const query::JoinWorkload &workload, bool build_pairs) {
+SimilarityEvaluation run_similarity_impl(const core::TrajectoryDb &simplified,
+                                         const query::SimilarityWorkload &workload,
+                                         bool build_pairs) {
     const std::size_t n = workload.entries.size();
     const double nan = std::numeric_limits<double>::quiet_NaN();
 
@@ -47,7 +48,7 @@ JoinEvaluation run_join_impl(const core::TrajectoryDb &simplified,
     });
 
     std::vector<Counts> counts(n);
-    JoinScores result{.query_count = n};
+    SimilarityScores result{.query_count = n};
     std::size_t reference_pairs = 0;
     std::size_t true_positive_pairs = 0;
     for (std::size_t i = 0; i < n; ++i) {
@@ -83,7 +84,7 @@ JoinEvaluation run_join_impl(const core::TrajectoryDb &simplified,
     const auto expected = static_cast<double>(reference_pairs);
     result.micro_f1 = found + expected == 0 ? nan : 2.0 * hits / (found + expected);
 
-    JoinEvaluation evaluation{.scores = result, .pairs = {}};
+    SimilarityEvaluation evaluation{.scores = result, .pairs = {}};
     if (build_pairs) {
         evaluation.pairs.reserve(result.predicted_pairs);
         for (std::size_t i = 0; i < n; ++i) {
@@ -98,13 +99,14 @@ JoinEvaluation run_join_impl(const core::TrajectoryDb &simplified,
 
 } // namespace
 
-JoinEvaluation run_join(const core::TrajectoryDb &simplified, const query::JoinWorkload &workload) {
-    return run_join_impl(simplified, workload, true);
+SimilarityEvaluation run_similarity(const core::TrajectoryDb &simplified,
+                                    const query::SimilarityWorkload &workload) {
+    return run_similarity_impl(simplified, workload, true);
 }
 
-JoinScores evaluate_join(const core::TrajectoryDb &simplified,
-                         const query::JoinWorkload &workload) {
-    return run_join_impl(simplified, workload, false).scores;
+SimilarityScores evaluate_similarity(const core::TrajectoryDb &simplified,
+                                     const query::SimilarityWorkload &workload) {
+    return run_similarity_impl(simplified, workload, false).scores;
 }
 
 } // namespace evaluator

@@ -1,4 +1,4 @@
-#include "backend/engine/query/join.hpp"
+#include "backend/engine/query/similarity.hpp"
 #include "backend/engine/core/parallel.hpp"
 #include "backend/engine/query/frechet_helper.hpp"
 
@@ -27,8 +27,8 @@ std::vector<std::size_t> endpoint_candidates(const core::TrajectoryDb &trajector
 
 } // namespace
 
-std::vector<std::size_t> join(const core::TrajectoryDb &trajectories,
-                              const core::TrajectoryView &query, double eps) {
+std::vector<std::size_t> similarity(const core::TrajectoryDb &trajectories,
+                                    const core::TrajectoryView &query, double eps) {
     std::vector<std::size_t> result;
     for (const auto i : endpoint_candidates(trajectories, query, eps)) {
         if (continuous_frechet_within(query, trajectories.trajectory(i), eps))
@@ -37,11 +37,11 @@ std::vector<std::size_t> join(const core::TrajectoryDb &trajectories,
     return result;
 }
 
-JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
-                                   const core::TrajectoryDb &query_pool, const JoinConfig &config,
-                                   std::uint64_t seed) {
+SimilarityWorkload generate_similarity_queries(const core::TrajectoryDb &original,
+                                               const core::TrajectoryDb &query_pool,
+                                               const SimilarityConfig &config, std::uint64_t seed) {
     if (!std::isfinite(config.eps_m) || config.eps_m <= 0.0)
-        throw std::invalid_argument("join: eps_m must be finite and positive");
+        throw std::invalid_argument("similarity: eps_m must be finite and positive");
 
     std::vector<std::size_t> picked(query_pool.size());
     std::iota(picked.begin(), picked.end(), 0);
@@ -51,7 +51,7 @@ JoinWorkload generate_join_queries(const core::TrajectoryDb &original,
         picked.resize(config.query_count);
     }
 
-    JoinWorkload results{core::subset(query_pool, picked), {}, config.eps_m};
+    SimilarityWorkload results{core::subset(query_pool, picked), {}, config.eps_m};
     const std::size_t n = results.queries.size();
     if (n == 0 || original.size() == 0)
         return results;
@@ -77,7 +77,7 @@ void check_extra_thresholds(std::span<const double> eps_m, double main_eps_m,
             std::find(eps_m.begin(), eps, *eps) != eps)
             throw std::invalid_argument(std::string(name) +
                                         " must be positive, distinct and differ from the main "
-                                        "join threshold");
+                                        "similarity threshold");
 }
 
 } // namespace query

@@ -9,7 +9,7 @@ namespace student::detail {
 
 namespace {
 
-// The where-at tolerance ramp
+// The where tolerance ramp
 inline double ramp_unit(double dist_m, const SelectorShape &shape) {
     return std::clamp((shape.max_tolerance_m - dist_m) /
                           (shape.max_tolerance_m - shape.min_tolerance_m),
@@ -54,16 +54,16 @@ eval_segment_scores(const core::TrajectoryView &traj, std::span<const std::size_
     const double start_t = static_cast<double>(traj.t[start_idx]);
     const double dt = static_cast<double>(traj.t[end_idx] - traj.t[start_idx]);
     const double inv_dt = dt > 0.0 ? 1.0 / dt : 0.0;
-    double where_at_sum = 0.0;
+    double where_sum = 0.0;
     for (std::size_t probe_idx = probe_begin; probe_idx < probe_end; ++probe_idx) {
         const double frac = std::clamp((probes[probe_idx].t - start_t) * inv_dt, 0.0, 1.0);
         const double interp_x = ax + frac * seg_dx;
         const double interp_y = ay + frac * seg_dy;
         const double dist =
             std::hypot(interp_x - probes[probe_idx].x, interp_y - probes[probe_idx].y);
-        where_at_sum += ramp_unit(dist, shape);
+        where_sum += ramp_unit(dist, shape);
     }
-    scores.wa_sum = where_at_sum;
+    scores.where_sum = where_sum;
     return scores;
 }
 

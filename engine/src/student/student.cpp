@@ -12,12 +12,12 @@ namespace student {
 
 StudentInputs build_student_inputs(const core::TrajectoryDb &db,
                                    const query::RangeConfig &range_shape,
-                                   const SelectorShape &selector_shape) {
+                                   const SelectorShape &selector_shape, std::size_t target_boxes) {
     StudentInputs input_ctx;
     input_ctx.shape = selector_shape;
 
     auto start = std::chrono::steady_clock::now();
-    input_ctx.range = build_sampled_range_index(db, range_shape);
+    input_ctx.range = build_sampled_range_index(db, range_shape, target_boxes);
     input_ctx.range_ms = core::seconds_since(start) * 1000.0;
 
     start = std::chrono::steady_clock::now();
