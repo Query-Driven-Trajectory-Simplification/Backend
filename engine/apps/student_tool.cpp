@@ -25,7 +25,6 @@
 #include "backend/engine/student/point_selection/pool_selector.hpp"
 #include "backend/engine/student/point_selection/prepared_pool.hpp"
 #include "backend/engine/student/student.hpp"
-#include "backend/engine/student/water_filling.hpp"
 #include "backend/engine/teacher/objective.hpp"
 #include "backend/engine/teacher/teacher.hpp"
 #include "backend/engine/teacher/workloads.hpp"
@@ -422,30 +421,6 @@ void run_score_presets(const core::TrajectoryDb &db, const pipeline::Config &con
     }
 }
 
-void write_curves(const core::TrajectoryDb &db, const student::StudentInputs &input_ctx,
-                  const student::StudentModel &model, const pipeline::Config &config,
-                  const SplitData &split_data, const std::filesystem::path &dir) {
-    const auto curves = student::predict_marginal_curves(model, input_ctx.features);
-    std::vector<std::pair<double, double>> prices;
-    for (double share : config.budget_shares)
-        prices.emplace_back(share,
-                            student::water_level(curves, input_ctx.lengths,
-                                                 allocation::total_budget(db, share),
-                                                 model.log_anchors));
-    io::export_student_curves(dir, split_data.label, db, model.log_anchors, curves, prices);
-}
-
-// Stage 1's curves and prices on this database, for a model that was not trained on it
-void run_curves(const core::TrajectoryDb &db, const pipeline::Config &config,
-                const SplitData &split_data, const CliArgs &args) {
-    if (!args.model_path || !args.export_dir)
-        throw std::invalid_argument("curves requires --model and --export-dir");
-    const auto model = student::load_model(*args.model_path);
-    const auto input_ctx =
-        student::build_student_inputs(db, config.range, pipeline::student_selector_shape(config));
-    write_curves(db, input_ctx, model, config, split_data, *args.export_dir);
-}
-
 // Held-out J4 on this database. Budgets {equal, Stage 1, teacher} x points {RDP, selector with the
 // fixed preset, selector with Stage 2 weights}, the classic baselines, and the teacher itself, with
 // the share of its interior points inside the candidate pool
@@ -533,9 +508,6 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
         return std::pair{std::move(kept), core::seconds_since(start) * 1000.0};
     };
 
-    if (model && args.export_dir)
-        write_curves(db, input_ctx, *model, config, split_data, *args.export_dir);
-
     std::size_t pool_points = 0;
     for (const auto &p : input_ctx.pools)
         pool_points += p.size();
@@ -612,10 +584,10 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
                         *model, input_ctx.features, input_ctx.lengths, budgets);
                     const auto teacher_budgets =
                         teacher_kept ? kept_sizes(*teacher_kept) : std::vector<std::size_t>{};
-                    io::export_student_heldout(
-                        *args.export_dir,
-                        std::format("{}_{:g}pct", split_data.label, share * 100), db, budgets,
-                        teacher_budgets, weights, out.kept);
+                    io::export_student(*args.export_dir /
+                                           std::format("student_heldout_{}_{:g}pct.parquet",
+                                                       split_data.label, share * 100),
+                                       db, budgets, teacher_budgets, weights, true);
                 }
             } else {
                 auto [kept, ms] = timed([&] {
@@ -657,7 +629,7 @@ void run_eval(const core::TrajectoryDb &db, const core::TrajectoryDb &pool,
 
 int main(int argc, char **argv) try {
     if (argc < 2) {
-        std::cerr << "usage: student_tool <export|score-presets|eval|curves> [options]\n";
+        std::cerr << "usage: student_tool <export|score-presets|eval> [options]\n";
         return 1;
     }
     const auto args = parse_args(argc, argv);
@@ -678,8 +650,6 @@ int main(int argc, char **argv) try {
         run_score_presets(split_data.db, config, split_data, args, seed);
     else if (args.cmd == "eval")
         run_eval(split_data.db, split_data.pool, config, split_data, args, seed);
-    else if (args.cmd == "curves")
-        run_curves(split_data.db, config, split_data, args);
     else {
         std::cerr << "unknown command: " << args.cmd << "\n";
         return 1;

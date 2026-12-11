@@ -72,12 +72,6 @@ double bisect_water_level(std::span<const double> marginal_curves,
 
 } // namespace
 
-double water_level(std::span<const double> marginal_curves, std::span<const std::size_t> lengths,
-                   std::size_t total_budget, std::span<const float> log_anchors) {
-    return bisect_water_level(marginal_curves, lengths, static_cast<double>(total_budget),
-                              log_anchors, compute_anchor_steps(log_anchors));
-}
-
 std::vector<std::size_t> discrete_water_filling(std::span<const double> marginal_curves,
                                                 std::span<const std::size_t> lengths,
                                                 std::size_t total_budget,

@@ -53,9 +53,9 @@ std::vector<std::size_t> half_indices(std::size_t size, std::uint64_t seed,
     for (std::size_t i = perm.size(); i > 1; --i)
         std::swap(perm[i - 1], perm[static_cast<std::size_t>(rng() % i)]);
     const auto midpoint = static_cast<std::ptrdiff_t>(perm.size() / 2);
-    std::vector<std::size_t> indices = half == 0
-                                           ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
-                                           : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
+    std::vector<std::size_t> indices =
+        half == 0 ? std::vector<std::size_t>(perm.begin(), perm.begin() + midpoint)
+                  : std::vector<std::size_t>(perm.begin() + midpoint, perm.end());
     std::ranges::sort(indices);
     return indices;
 }

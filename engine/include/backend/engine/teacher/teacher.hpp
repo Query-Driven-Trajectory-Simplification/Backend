@@ -28,27 +28,24 @@ namespace teacher {
 inline constexpr std::array<std::string_view, 4> kArms{"BUDGET_RDP", "BUDGET_CHOICE", "BUDGET_LOOP",
                                                        "BUDGET_LOOP_REFINE"};
 
-// The candidate recipes, in the order Trace's recipe indices use
 inline constexpr std::array<std::string_view, 5> kRecipes{"RDP", "SED", "UNIFORM", "GREEDY",
                                                           "GREEDY_JOINT"};
 
-// What one run did, for inspection in the frontend. Per-trajectory vectors are indexed like the
-// database; a recipe of -1 means the step did not run
 struct Trace {
     struct Step {
         std::string stage;
         std::size_t round = 0;
         double j_t = 0.0;
-        bool exact = false; // false: the trackers' running J_T
+        bool exact = false;
         std::size_t candidates = 0, accepted = 0;
-        double seconds = 0.0;                                // since the run started
-        std::optional<std::array<double, kTermCount>> terms; // normalised, when exact
+        double seconds = 0.0;
+        std::optional<std::array<double, kTermCount>> terms{};
     };
     struct Move {
         std::string stage;
         std::size_t round = 0;
         std::size_t trajectory = 0;
-        std::optional<std::size_t> partner; // the seller of a traded point
+        std::optional<std::size_t> partner;
         int from_recipe = -1, to_recipe = -1;
         double gain = 0.0;
     };
@@ -57,7 +54,6 @@ struct Trace {
     std::vector<Curve> curves, rdp_curves;
     std::vector<Step> steps;
     std::vector<Move> moves;
-    // Step seconds count from here
     std::chrono::steady_clock::time_point started;
 };
 

@@ -722,7 +722,7 @@ class Refiner {
             }
             if (m_trace)
                 m_trace->steps.push_back({std::string(label), round, m_value, false, active.size(),
-                                        accepted, since(*m_trace)});
+                                          accepted, since(*m_trace)});
             std::cout << std::format(
                 "teacher: {} round {}: {} candidates, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",
@@ -843,7 +843,7 @@ class Refiner {
                     ++accepted;
                     if (m_trace)
                         m_trace->moves.push_back({std::string(label), round, buyer, seller, -1, -1,
-                                                seller_gain + buyer_gain});
+                                                  seller_gain + buyer_gain});
                 } else {
                     commit_move(seller, JoinState::Proposal{seller, 0.0, std::move(old_join)},
                                 RangeState::Proposal{seller, 0.0, std::move(old_range)}, old_knn,
@@ -853,8 +853,8 @@ class Refiner {
             }
             total_accepted += accepted;
             if (m_trace)
-                m_trace->steps.push_back(
-                    {std::string(label), round, m_value, false, pair_count, accepted, since(*m_trace)});
+                m_trace->steps.push_back({std::string(label), round, m_value, false, pair_count,
+                                          accepted, since(*m_trace)});
             std::cout << std::format(
                 "teacher: {} round {}: {} pairs, {} kept, J_T {:.6f} -> {:.6f}, "
                 "kNN list correction {:+.6f}, sweep {:.1f} s, watch {:.1f} s, commit {:.1f} s\n",

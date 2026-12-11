@@ -562,11 +562,8 @@ simplified.
      trajectories each method won. `timed` prints step durations.
 - **Output:** one `Arm` per requested name, in the requested order. Each keeps exactly
   `total_budget` points, because every candidate keeps exactly its trajectory's budget.
-- **Trace:** when given, it records what the run chose, for the Travis frontend: caps, equal,
-  RDP, curve and final budgets; each trajectory's recipe after `BUDGET_CHOICE` and the loop; the
-  value curves (best and RDP alone); one step per arm (exact J_T and normalised terms), loop pass
-  and refine or trade round (running J_T); and every accepted switch, knot move and trade. The
-  arms are the same with or without it.
+- **Trace:** optional. Records budgets, recipes, value curves, steps and accepted moves for
+  Travis. The arms are the same with or without it.
 
 ### `make_selected` and `make_candidates` — internal
 
@@ -642,22 +639,9 @@ trackers; `run` updates them in place, so it runs once.
   - Per budget share, after the regular algorithms, `teacher->run` produces the arms. Each goes
     through `pipeline::Scorer::score` (`scorer.cpp`): materialise, score on the held-out workloads,
     print, and export as `<ARM>_<share>pct`.
-  - With `export_results`, `io::export_teacher_trace` writes the run's `Trace` per share:
-
-    | File | One row per |
-    |---|---|
-    | `teacher_trajectories_<share>pct` | trajectory: points, cap, equal, RDP, curve and final budget, recipe at choice and after the loop |
-    | `teacher_curves_<share>pct` | trajectory and budget: best value, its recipe, RDP's value |
-    | `teacher_steps_<share>pct` | arm, loop pass or refine/trade round: J_T, exact or running, moves kept of offered, seconds, normalised terms |
-    | `teacher_moves_<share>pct` | accepted recipe switch, knot move or trade: trajectory, seller, recipes, gain |
-
-  - With `export_results`, every dataset also gets `timing_<dataset>.parquet`: seconds per stage
-    (`allocation` and `simplify` for baselines, `features`, `budgets`, `weights` and `points` for
-    `STUDENT`). Teacher arms get each finished step's seconds since the run started, so they leave
-    out building or loading the training workloads.
-  - With `export_results`, every dataset also gets `scores_<dataset>.parquet`: one row per test
-    score (`knn`, `range`, `where_at`, `join`, `join_grid`, `J4`) with its raw value, the
-    endpoints-only floor and the normalised value. `join_grid` and `J4` have only the normalised value.
+  - With `export_results`, the run's `Trace` is written per share as `teacher_trajectories_`,
+    `teacher_curves_`, `teacher_steps_` and `teacher_moves_<share>pct.parquet`, and every dataset
+    gets `scores_<dataset>.parquet` (raw, floor and normalised value per test score).
 
 ## Tests
 

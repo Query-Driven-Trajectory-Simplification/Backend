@@ -52,35 +52,14 @@ Knobs:
 
 ## In the pipeline
 
-Set `student.model` in the config to a trained model. The pipeline then scores `STUDENT_<share>pct`
-at every budget share and, with `export_results`, writes `student_trajectories_<share>pct.parquet`
-(each trajectory's predicted budget and selector weights). `train_student.py` writes the loss per
-epoch of both stages to `<model>.training.csv`; the pipeline copies it to
-`student_training.csv` in the export directory. The pipeline's database includes the half the
-model was trained on, so these scores are not held out. For held-out scores, train one model per
-half and evaluate each on the other half, appending to one CSV; save it as `<model>.heldout.csv`
-and the pipeline copies it to `student_heldout.csv`. `--export-dir` is optional: with it, eval also
-writes `student_heldout_<half>_<share>pct.parquet` (budget, teacher budget, weights) and
-`student_heldout_kept_<half>_<share>pct.parquet` (kept points) for the half it ran on:
-
-```
-student_tool export --split half1 --seed 42 --out-dir <dir>/half1
-student_tool eval --split half1 --seed 42 --model <model_half0> --teacher-dir <dir>/half1   --csv <model>.heldout.csv --export-dir <dir>/export
-```
-
-With `--export-dir`, eval also writes `student_curves_<half>.parquet` (each trajectory's Stage 1
-curve) and `student_prices_<half>.parquet` (the price per share). `student_tool curves` writes only
-these two, without the evaluation. With `--export-dir`, export also writes the teacher's trace for each share
-(`teacher_curves_<half>_<share>pct.parquet` and the rest, as the pipeline does).
-
-To score a held-out student in the pipeline, set `student.heldout_models` to the two models
-(trained on half 0, then half 1). Each half is then simplified by the model trained on the other,
-and both together are scored as `STUDENT_<share>pct`:
-
-```
-student_tool curves --split half0 --seed 42 --model <model_half1> --export-dir <dir>
-"student": { "heldout_models": ["<model_half0>", "<model_half1>"] }
-```
+- `student.model`: one model scores `STUDENT_<share>pct` on the whole database. Not held out.
+- `student.heldout_models`: two models, trained on half 0 and half 1. Each half is simplified by
+  the other half's model; the two halves share the full budget.
+- With `export_results`, the pipeline writes `student_trajectories_<share>pct.parquet` and copies
+  `<model>.training.csv` and `<model>.heldout.csv` to `student_training.csv` and
+  `student_heldout.csv`.
+- `student_tool eval --export-dir <dir>` writes `student_heldout_<half>_<share>pct.parquet`, and
+  `student_tool export --export-dir <dir>` writes the teacher trace.
 
 ## Evaluation rows (`student_tool eval`)
 

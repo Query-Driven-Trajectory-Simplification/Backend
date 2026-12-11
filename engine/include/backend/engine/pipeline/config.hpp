@@ -40,10 +40,7 @@ struct Config {
     struct StudentConfig {
         int rb_passes = 2;
         std::vector<double> train_shares{0.0025, 0.01, 0.02};
-        // A trained model: the pipeline then scores STUDENT at every budget share
         std::optional<std::filesystem::path> model;
-        // Two models trained on half 0 and half 1: each simplifies the half it was not trained
-        // on, and STUDENT is the two halves together. Replaces model for scoring
         std::vector<std::filesystem::path> heldout_models;
     } student;
 };
