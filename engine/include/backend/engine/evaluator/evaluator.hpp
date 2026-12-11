@@ -26,7 +26,7 @@ struct Workloads {
     std::span<const query::SimilarityWorkload> similarity_grid = {};
 };
 
-struct Scoretable {
+struct ScoreTable {
     KnnScores knn;
     double range_recall = std::numeric_limits<double>::quiet_NaN();
     WhereScores where;
